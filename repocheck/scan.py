@@ -120,13 +120,14 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                     weak -= {"long_line", "big_blob", "hex_escapes", "zero_width", "dyn_exec", "decode", "dyn_require"}
                 if "big_blob" in weak:
                     weak.discard("long_line")  # the blob is the long line: one sign, not two
-                for a, b in (("net", "dyn_exec"), ("decode", "dyn_exec"), ("asset_read", "dyn_exec")):
-                    if a in weak and b in weak:
-                        weak.discard(a)  # the pair was checked as a loader shape and found far apart
                 need = 2 if ctx in ("auto", "run") else 3
                 if f.size > 256 * 1024:  # large libraries/bundles accumulate unrelated weak signs
                     weak.discard("long_line")
                     need += 1
+                if not weak & {"long_line", "big_blob", "hex_escapes", "zero_width"}:  # nothing is being hidden
+                    for a, b in (("net", "dyn_exec"), ("decode", "dyn_exec"), ("asset_read", "dyn_exec")):
+                        if a in weak and b in weak:
+                            weak.discard(a)  # checked as a loader shape and found far apart: one sign
                 if len(weak) >= need and weak & WEAK_STRONGER:
                     c.severity = REVIEW
                     c.title = c.title.replace("Several weak warning signs", "Several warning signs together")

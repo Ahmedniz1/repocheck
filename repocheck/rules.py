@@ -474,7 +474,9 @@ def combine(path: str, traits: dict[str, tuple[int, str]], labels: dict[str, str
         if anyof and not (anyof & traits.keys()):
             continue
         line, ev = traits[anchor]
-        if rid in PROXIMITY_RULES and pos is not None:
+        whole_env = rid == "ENV-EXFIL" and re.search(r"stringify\s*\(\s*process\.env|:\s*process\.env\s*[,})]",
+                                                     traits[anchor][1] or "")
+        if rid in PROXIMITY_RULES and pos is not None and not whole_env:
             other = next(iter(req - {anchor}), "net")
             if pos.get(other) and pos.get(anchor):
                 best = _closest(pos[other], pos[anchor])
