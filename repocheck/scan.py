@@ -36,8 +36,8 @@ class Report:
 def _kind(path: str, f, inv: Inventory) -> str | None:
     name = posixpath.basename(path)
     ext = posixpath.splitext(name)[1].lower()
-    if name in LOCKFILES or ext in (".map", ".lock"):
-        return None
+    if name in LOCKFILES or ext in (".map", ".lock") or name.endswith((".d.ts", ".d.mts", ".d.cts")):
+        return None  # type declarations never execute
     if ext in data.JS_EXT:
         return "js"
     if ext in data.PY_EXT:
@@ -102,6 +102,9 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                     fs, _ = analyze_command(line, path, i, sctx, "command string in code")
                     content += fs
         gt, labels = analyze_text(text, is_code=True, is_python=kind == "py")
+        if kind == "config" and not ctx and posixpath.basename(path) not in ("package.json", "composer.json"):
+            for k in ("padding", "bidi", "invisible", "zero_width"):  # data files: whitespace/Unicode is content
+                gt.pop(k, None)
         for k, v in gt.items():
             traits.setdefault(k, v)
         combos = combine(path, traits, labels, pos)
@@ -115,7 +118,15 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                     weak = set()  # already explained by a stronger finding
                 if in_build:
                     weak -= {"long_line", "big_blob", "hex_escapes", "zero_width", "dyn_exec", "decode", "dyn_require"}
+                if "big_blob" in weak:
+                    weak.discard("long_line")  # the blob is the long line: one sign, not two
+                for a, b in (("net", "dyn_exec"), ("decode", "dyn_exec"), ("asset_read", "dyn_exec")):
+                    if a in weak and b in weak:
+                        weak.discard(a)  # the pair was checked as a loader shape and found far apart
                 need = 2 if ctx in ("auto", "run") else 3
+                if f.size > 256 * 1024:  # large libraries/bundles accumulate unrelated weak signs
+                    weak.discard("long_line")
+                    need += 1
                 if len(weak) >= need and weak & WEAK_STRONGER:
                     c.severity = REVIEW
                     c.title = c.title.replace("Several weak warning signs", "Several warning signs together")
@@ -127,6 +138,12 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
             if c.rule in CONTEXT_SENSITIVE and ctx not in ("auto", "run"):
                 c.severity = SIGNAL
             content.append(c)
+        strong = {c.rule for c in content if c.severity != SIGNAL}
+        if in_build and not ctx and len(strong) < 2:  # shipped output that nothing here runs, single finding
+            for c in content:
+                if c.severity != SIGNAL:
+                    c.severity = downgrade(c.severity)
+                    c.notes.append("in build output / bundled files that nothing here runs")
         opaque = traits.get("dyn_exec_opaque") if kind == "py" else traits.get("dyn_exec")
         if opaque and (ctx == "auto" or (ctx == "run" and data.FRAMEWORK_CONFIG_RE.search(path))) \
                 and not any(c.severity == BLOCK for c in content):
@@ -149,10 +166,15 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
     elif not online and dlist:
         notes.append("Dependency popularity / known-malware lookups were skipped (offline mode)")
 
-    for f in findings:  # test/docs/example folders that nothing triggers are less likely to run
+    strong_by_path: dict[str, set[str]] = {}
+    for f in findings:
+        if f.severity != SIGNAL:
+            strong_by_path.setdefault(f.path, set()).add(f.rule)
+    for f in findings:  # test/docs/example/CI folders that nothing triggers don't run when you use the project
         if f.severity != SIGNAL and not inv.best(f.path) and data.LOW_TRUST_DIR_RE.search(f.path):
-            f.severity = downgrade(f.severity)
-            f.notes.append("located in a test/docs/example folder that nothing runs automatically")
+            # one isolated pattern there is noise; several independent ones in the same file still get a look
+            f.severity = downgrade(f.severity) if len(strong_by_path.get(f.path, ())) >= 2 else SIGNAL
+            f.notes.append("located in a test/docs/example/CI folder that nothing runs automatically")
 
     # de-duplicate (same rule, same place)
     uniq: dict = {}

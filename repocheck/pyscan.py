@@ -7,6 +7,7 @@ string, reach exec/eval/compile/pickle or a process launch?
 from __future__ import annotations
 
 import ast
+import warnings
 import re
 
 from .model import BLOCK, REVIEW, Finding, snippet
@@ -23,6 +24,9 @@ EXEC_SINKS = {"exec", "eval", "compile", "builtins.exec", "builtins.eval", "mars
 PROC_PREFIX = ("subprocess.", "os.system", "os.popen", "os.startfile", "os.exec", "os.spawn", "pty.spawn",
                "commands.getoutput", "asyncio.create_subprocess")
 WRITE_LEAF = {"write", "write_bytes", "write_text"}
+STR_METHODS = {"encode", "decode", "replace", "strip", "lstrip", "rstrip", "join", "split", "rsplit", "lower",
+               "upper", "translate", "format", "swapcase", "zfill", "removeprefix", "removesuffix", "casefold",
+               "splitlines", "partition", "rpartition", "center", "ljust", "rjust"}
 # Calls whose result no longer carries the content of their input.
 SANITIZERS = {"dumps", "dump", "len", "repr", "hash", "id", "isinstance", "type", "bool", "int", "float",
               "exists", "isfile", "isdir", "startswith", "endswith", "status_code", "raise_for_status"}
@@ -42,9 +46,13 @@ class _Ctx:
         self.func_returns: dict[str, set[str]] = {}
         self.scope_of: dict[int, int] = {}   # id(node) -> id(enclosing function) or 0 for module
         self.scope: int = 0
+        self.params: dict[int, set[str]] = {}
 
     def get(self, name: str) -> set[str]:
-        return self.env.get(f"{self.scope}:{name}") or self.env.get(f"0:{name}") or set()
+        own = self.env.get(f"{self.scope}:{name}")
+        if own or name.split(".")[0] in self.params.get(self.scope, ()):
+            return own or set()
+        return self.env.get(f"0:{name}") or set()
 
 
 def _dotted(node, ctx: _Ctx) -> str | None:
@@ -77,20 +85,30 @@ def _taint(node, ctx: _Ctx, depth: int = 0) -> set[str]:
         kinds: set[str] = set()
         name = _dotted(node.func, ctx)
         base = name.replace("()", "") if name else ""
-        leaf = base.split(".")[-1]
+        leaf = base.split(".")[-1] or (node.func.attr if isinstance(node.func, ast.Attribute) else "")
         if leaf in SANITIZERS:
             return set()
-        if isinstance(node.func, ast.Attribute):
-            kinds |= _taint(node.func.value, ctx, depth + 1)
-        for a in list(node.args) + [k.value for k in node.keywords]:
-            kinds |= _taint(a, ctx, depth + 1)
-        if base:
+        is_method = isinstance(node.func, ast.Attribute)
+        if is_method:
+            recv = _taint(node.func.value, ctx, depth + 1)
+            if leaf not in STR_METHODS:
+                recv.discard("lit")  # e.g. re.compile("long pattern").match(x) is not hidden data
+            kinds |= recv
+        for i, a in enumerate(list(node.args) + [k.value for k in node.keywords]):
+            k = _taint(a, ctx, depth + 1)
+            if i > 0 or i >= len(node.args) or (is_method and leaf in ("encode", "decode")):
+                k.discard("lit")  # options such as encoding names ("raw_unicode_escape")
+            kinds |= k
+        if base or leaf:
             if base.startswith(NET_PREFIXES) or leaf in NET_LEAF:
                 kinds.add("net")
             # decoding only matters when what is decoded was hidden in the source or downloaded
             if (base in DECODE_EXACT or leaf.endswith(DECODE_LEAF)) and kinds & {"lit", "net", "decode"}:
                 kinds.add("decode")
-            if base in ("open", "io.open", "codecs.open") or leaf in ("read_text", "read_bytes"):
+            # local file contents: open(...).read(), Path(...).read_text(); not .read() of an unknown object
+            if base in ("open", "io.open", "codecs.open", "tokenize.open") or leaf in ("read_text", "read_bytes") \
+                    or (leaf == "open" and isinstance(node.func, ast.Attribute)) \
+                    or (leaf in ("read", "readlines") and "file" in kinds):
                 kinds.add("file")
             kinds |= ctx.func_returns.get(base, set())
         return kinds
@@ -131,7 +149,9 @@ def analyze_python(path: str, text: str) -> tuple[dict[str, tuple[int, str]], li
             put(name, ln)
 
     try:
-        tree = ast.parse(text)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # e.g. invalid escape sequences in scanned code
+            tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         # Fall back to regexes (python 2 code, or deliberately broken files).
         for name, rx in (("net", _REGEX_NET), ("dyn_exec", _REGEX_EXEC), ("decode", _REGEX_DECODE)):
@@ -148,6 +168,10 @@ def analyze_python(path: str, text: str) -> tuple[dict[str, tuple[int, str]], li
         for child in ast.iter_child_nodes(node):
             ctx.scope_of[id(child)] = scope
             inner = id(child) if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) else scope
+            if inner != scope:
+                a = child.args
+                ctx.params[inner] = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs} | \
+                    {x.arg for x in (a.vararg, a.kwarg) if x}
             _assign_scopes(child, inner)
     _assign_scopes(tree, 0)
     for n in nodes:
@@ -209,7 +233,9 @@ def analyze_python(path: str, text: str) -> tuple[dict[str, tuple[int, str]], li
                 put("socket", ln)
         if base in DECODE_EXACT or leaf.endswith(DECODE_LEAF):
             put("decode", ln)
-        if base in ("os.dup2", "pty.spawn"):
+        if base == "pty.spawn" or (base == "os.dup2" and len(n.args) >= 2
+                                   and "fileno" in (ast.get_source_segment(text, n.args[0]) or "")
+                                   and isinstance(n.args[1], ast.Constant) and n.args[1].value in (0, 1, 2)):
             put("revshell_spawn", ln)
         if base in EXEC_SINKS and n.args:
             arg = n.args[0]
@@ -222,7 +248,7 @@ def analyze_python(path: str, text: str) -> tuple[dict[str, tuple[int, str]], li
             elif "decode" in k:
                 findings.append(Finding("PY-DECODE-EXEC", BLOCK, path, ln,
                                         f"Decodes hidden data and passes it to {base}() (runs it as code)", ev(ln), "taint"))
-            elif "file" not in k:
+            elif "file" not in k and base not in ("compile", "execfile", "runpy.run_path"):
                 put("dyn_exec_opaque", ln)  # executes code of unknown origin (not a local file read)
             put("dyn_exec", ln)
         if base.startswith(PROC_PREFIX):
@@ -236,9 +262,6 @@ def analyze_python(path: str, text: str) -> tuple[dict[str, tuple[int, str]], li
             elif "net" in k:
                 findings.append(Finding("PY-RUN-REMOTE", REVIEW, path, ln,
                                         "Runs a system command built from data downloaded from the internet", ev(ln), "taint"))
-            src = ast.get_source_segment(text, n) or ""
-            if re.search(r"[\"'](/bin/(ba)?sh|cmd(\.exe)?|powershell(\.exe)?)[\"']", src):
-                put("revshell_spawn", ln)
         if leaf in WRITE_LEAF and n.args and "net" in _taint(n.args[0], ctx):
             wrote_net = ln
             put("file_write", ln)

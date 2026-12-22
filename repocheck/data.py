@@ -14,10 +14,13 @@ BINARY_EXT = {".exe", ".dll", ".so", ".dylib", ".node", ".scr", ".msi", ".sys", 
 
 # Paths where a finding is less likely to be executed on a normal "run the app" path.
 LOW_TRUST_DIR_RE = re.compile(r"(^|/)(tests?|__tests__|spec|specs|fixtures?|__fixtures__|testdata|docs?|"
-                              r"examples?|samples?|benchmarks?|e2e|cypress|__mocks__|stories)(/|$)", re.I)
+                              r"examples?|samples?|benchmarks?|e2e|cypress|__mocks__|stories|testing|docs_src|demos?|"
+                              r"ci|\.github|\.circleci|\.evergreen|\.gitlab|\.buildkite|manual[ _]tests?)(/|$)|"
+                              r"(^|/)(test_[^/]*|[^/]*_test)\.py$|\.(test|spec)\.[cm]?[jt]sx?$", re.I)
 # Build output / vendored code: obfuscation and long lines are expected there.
 BUILD_OUTPUT_RE = re.compile(r"(^|/)(dist|build|out|vendor|vendors|third[_-]?party|lib/vendor|static/js|"
-                             r"public/(js|vendor|assets)|assets/vendor|\.output)(/|$)|\.min\.(js|css)$|\.bundle\.js$|"
+                             r"public/(js|vendor|assets)|assets/vendor|\.output|compiled|static|assets|_node-chunks|chunks|prebuilds|"
+                             r"_cjs|_esm|umd|labextension)(/|$)|\.min\.(js|css)$|\.bundle\.js$|"
                              r"-bundle\.js$|\.chunk\.js$", re.I)
 
 # Files that JS tooling loads (and therefore executes) on dev/build/lint/test.
@@ -100,6 +103,8 @@ RAW_IP_URL_RE = re.compile(r"https?://(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})
 def is_public_ip(a: int, b: int, c: int, d: int) -> bool:
     if a in (0, 10, 127) or a >= 224:
         return False
+    if (a, b, c, d) in ((1, 2, 3, 4), (8, 8, 8, 8), (8, 8, 4, 4), (1, 1, 1, 1), (1, 0, 0, 1), (9, 9, 9, 9)):
+        return False  # placeholder and public-DNS addresses seen in docs and tests
     if a == 169 and b == 254:
         return False
     if a == 172 and 16 <= b <= 31:
@@ -162,3 +167,14 @@ nltk spacy gensim xgboost lightgbm catboost statsmodels sympy networkx plotly da
 # Interpreters that, if pointed at a non-code file, mean "this asset is really code".
 INTERPRETERS = {"node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "python3", "py", "pythonw",
                 "bash", "sh", "zsh", "pwsh", "powershell", "cscript", "wscript", "mshta", "perl", "ruby", "php"}
+
+
+# Official installers that are commonly piped to a shell (rustup, uv, nvm...). Not attacker infrastructure.
+KNOWN_INSTALLER_HOSTS = re.compile(
+    r"https?://(?:sh\.rustup\.rs|astral\.sh|get\.docker\.com|deno\.land|bun\.sh|dlang\.org|"
+    r"install\.python-poetry\.org|get\.pnpm\.io|pyenv\.run|get\.rvm\.io|ollama\.com|"
+    r"raw\.githubusercontent\.com/(?:nvm-sh|Homebrew)/|sdk\.cloud\.google\.com|nixos\.org|"
+    r"install\.determinate\.systems|get\.helm\.sh|cli\.github\.com)[/\s\"']", re.I)
+# Native libraries and launchers that legitimately ship inside packages.
+NATIVE_LIB_EXT = {".dll", ".so", ".dylib", ".node", ".pyd", ".bin", ".jar"}
+KNOWN_LAUNCHER_RE = re.compile(r"(^|/)(setuptools|distlib)/(cli|gui|t|w)(-?(32|64|arm|arm64|64-arm))?\.exe$")

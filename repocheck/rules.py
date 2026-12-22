@@ -72,7 +72,11 @@ def analyze_command(cmd: str, path: str, line: int, context: str, where: str = "
         m = rx.search(cmd)
         if m:
             label = f"{title} ({where + ': ' if where else ''}{CONTEXT_WORDS.get(context, context)})"
-            findings.append(Finding(rid, sev, path, line, label, snippet(cmd, m.start()), "shell"))
+            f = Finding(rid, sev, path, line, label, snippet(cmd, m.start()), "shell")
+            if rid in ("SH-PIPE-EXEC", "SH-SUBST-EXEC") and data.KNOWN_INSTALLER_HOSTS.search(cmd + " "):
+                f.severity = SIGNAL  # official installer (rustup, uv, nvm…), not attacker infrastructure
+                f.notes.append("downloads from a well-known official installer")
+            findings.append(f)
     return findings, command_file_refs(cmd)
 
 
@@ -98,11 +102,22 @@ def command_file_refs(cmd: str) -> list[tuple[str, str | None]]:
             toks = toks[1:]
             exe = os.path.basename(toks[0]).lower()
         if exe in data.INTERPRETERS or exe in ("nodemon", "ts-node-dev", "electron", "deno"):
-            # every non-option token is a candidate; the caller keeps only ones that exist in the repo
-            for t in toks[1:6]:
+            # the first non-option token is the program; options that take a value skip it
+            # (powershell -ExecutionPolicy Bypass -File x.ps1, cscript //nologo x.vbs, python -u x.py)
+            skip = False
+            for t in toks[1:8]:
+                tl = t.lower()
+                if skip:
+                    skip = False
+                    continue
                 if t.startswith(("-", "/")) and not t.startswith(("./", "/.")) or t in ("run", "--"):
+                    skip = tl in ("-executionpolicy", "-ep", "-exec", "-windowstyle", "-w", "-m", "-c", "-command",
+                                  "--require", "-r", "--import", "--loader", "-e", "--eval")
+                    if tl in ("-m", "-c", "-command", "-e", "--eval"):
+                        break  # runs a module / inline code, not a file from here
                     continue
                 refs.append((t, exe))
+                break
         elif re.match(r"^\.{0,2}/?[\w./\\-]+\.(sh|bash|ps1|bat|cmd|py|js|mjs|cjs|ts|vbs|exe)$", toks[0], re.I):
             refs.append((toks[0], None))
     return refs
@@ -142,7 +157,7 @@ JS_TRAITS = {
         r"(?:global|globalThis|window|self|this)\s*\[\s*[\"']eval[\"']\s*\]\s*\(|"
         r"(?<![\w$.:])Function\s*\(\s*(?:[\"'][^\"'\n]*[\"']\s*,\s*)*(?![\"'`)\s])|constructor\W{0,4}constructor\s*\(|"
         r"\[\s*[\"']constructor[\"']\s*\]\s*\(|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(\s*(?![\"'`)\s])|"
-        r"new\s+vm\s*\.\s*Script\s*\(\s*(?![\"'`)\s])|\.runInThisContext\s*\(|(?:\bmodule|\bModule(?:\.prototype)?|\bmod|\bm)\s*\.\s*_compile\s*\(|"
+        r"new\s+(?:vm\s*\.\s*)?Script\s*\(\s*(?![\"'`)\s])|(?:\bmodule|\bModule(?:\.prototype)?|\bmod|\bm)\s*\.\s*_compile\s*\(|"
         r"(?:require|import)\s*\(\s*[\"'`]data:|new\s+Worker\s*\([^)]*eval\s*:\s*true"),
     "decode": re.compile(
         r"\batob\s*\(|Buffer\s*\.\s*from\s*\([^)]*,\s*[\"'](?:base64|base64url|hex)[\"']|fromCharCode\s*\(\s*\.\.\.|"
@@ -152,7 +167,8 @@ JS_TRAITS = {
     "revshell_spawn": re.compile(r"spawn\s*\(\s*[\"'](?:/bin/(?:ba|z)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)[\"']"),
     "c2_handler": re.compile(r"\.on\s*\(\s*[\"'](?:cmd|command|exec|execute|shell|run|eval|task)[\"']"),
     "env_dump": re.compile(
-        r"JSON\s*\.\s*stringify\s*\(\s*process\.env\s*[,)]|Object\s*\.\s*(?:keys|entries|values)\s*\(\s*process\.env\s*\)|"
+        r"JSON\s*\.\s*stringify\s*\(\s*process\.env\s*[,)]|"
+        r"Object\s*\.\s*(?:keys|entries|values)\s*\(\s*process\.env\s*\)(?!\s*\.\s*(?:filter|find|some|every|includes|indexOf)\b)|"
         r"\b(?:data|body|payload|params|env_data|envData)\s*:\s*(?:JSON\.stringify\(\s*)?process\.env\s*[,})]|"
         r"\.(?:send|write|post|emit)\s*\([^)]*\bprocess\.env\s*[,)]"),
     "spy": re.compile(r"clipboardy|\bpbpaste\b|Get-Clipboard|screenshot-desktop|node-global-key-listener|\biohook\b|"
@@ -166,7 +182,7 @@ _JS_READ = re.compile(r"\breadFile(?:Sync)?\s*\(|createReadStream\s*\(|\breaddir
 _ASSET_LIT = re.compile(r"\.(?:svg|woff2?|ttf|otf|eot|png|jpe?g|gif|ico|webp|bmp|mp3|wav)[\"'`]|[\"'`/](?:fonts|images|img|icons|flags)[\"'`/]")
 
 
-PROXIMITY_TRAITS = {"net", "dyn_exec", "decode", "asset_read"}
+PROXIMITY_TRAITS = {"net", "dyn_exec", "decode", "asset_read", "env_dump"}
 
 
 def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tuple[int, int, str]]]]:
@@ -216,7 +232,9 @@ def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tu
 
 # ============================================================ generic (any text)
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
-_INVISIBLE_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef\U000e0000-\U000e007f\u3164\uffa0\u115f\u1160\u200b-\u200d\u2060]{8,}")
+# Variation selectors / tag characters / Hangul fillers: what invisible-payload attacks use. Zero-width
+# spaces and joiners are left to the weak "zero_width" trait: frameworks use them as markers.
+_INVISIBLE_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef\U000e0000-\U000e007f\u3164\uffa0\u115f\u1160]{8,}")
 _ZERO_WIDTH = re.compile("[\u200b\u200c\u2060\u3164\uffa0]")
 _PADDING = re.compile(r"(\S[ \t]{150,}|^[ \t]{150,})(?=\S)")
 _OBF_HEX_IDS = re.compile(r"\b_0x[0-9a-f]{4,6}\b")
@@ -231,12 +249,35 @@ _HOME = re.compile(r"os\s*\.\s*homedir\s*\(|process\.env\.(?:HOME|USERPROFILE|AP
                    r"\$env:(?:APPDATA|LOCALAPPDATA|USERPROFILE)|%APPDATA%|%LOCALAPPDATA%|%USERPROFILE%")
 _WALK = re.compile(r"readdir(?:Sync)?\s*\([^)]*recursive|\bwalk(?:Sync)?\s*\(|os\.walk\s*\(|\bglob(?:Sync)?\s*\(|rglob\s*\(|Get-ChildItem[^\n]*-Recurse")
 _PERSIST_PATH = re.compile(r"CurrentVersion\\{1,2}Run|Start Menu[\\/]{1,2}Programs[\\/]{1,2}Startup|shell:startup|"
-                           r"LaunchAgents|LaunchDaemons|/etc/systemd/system|/etc/cron|\bschtasks\b|\bcrontab\b|"
+                           r"LaunchAgents|LaunchDaemons|/etc/systemd/system|/etc/cron|\bschtasks\b|\bcrontab\s+(?:-|[\w/.~$\"'])|"
                            r"HKEY_CURRENT_USER\\{1,2}Software\\{1,2}Microsoft\\{1,2}Windows\\{1,2}CurrentVersion\\{1,2}Run")
 _PERSIST_WRITE = re.compile(r"writeFile|appendFile|createWriteStream|copyFile|\breg(?:\.exe)?\s+add|New-ItemProperty|"
                             r"Set-ItemProperty|launchctl|schtasks\s*/create|winreg\.SetValue|SetValueEx|open\([^)]*[\"'][wa]b?[\"']|"
                             r"shutil\.copy|\.write_text\(|\.write\(")
 _RC_FILE = re.compile(r"\.(?:bashrc|zshrc|bash_profile|zprofile)\b")
+
+
+def _at(text: str, start: int) -> tuple[int, str]:
+    line_no = text.count("\n", 0, start) + 1
+    ls = text.rfind("\n", 0, start) + 1
+    le = text.find("\n", start)
+    le = len(text) if le == -1 else le
+    return line_no, snippet(text[ls:le], start - ls)
+
+
+# What hidden-by-padding malware puts after the whitespace: a call, an import or a known sink.
+_CODE_AFTER = re.compile(r"\b(?:require|import|eval|exec|Function|fetch|atob|Buffer|child_process|subprocess|"
+                         r"spawn|base64|https?:)\b|(?<![\w.$])(?!(?:if|for|while|switch|return|catch|function)\b)"
+                         r"[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*\(")
+
+
+def _padding_hit(text: str) -> tuple[int, str] | None:
+    for i, m in enumerate(_PADDING.finditer(text)):
+        if i > 200:
+            break
+        if _CODE_AFTER.search(text, m.end(), m.end() + 300):
+            return _at(text, m.end())
+    return None
 
 
 def _first(rx: re.Pattern, text: str) -> tuple[int, str] | None:
@@ -296,16 +337,19 @@ def analyze_text(text: str, is_code: bool, is_python: bool = False) -> tuple[dic
         put("key_hunt", _first(data.KEY_HUNT_RE, text), ", ".join(sorted(hunts))[:80])
     if _HOME.search(text) and _WALK.search(text):
         put("home_walk", _first(_WALK, text))
-    pp = _first(_PERSIST_PATH, text)
-    if pp:
-        put("persist_path", pp)
-        if _PERSIST_WRITE.search(text):
-            put("persist_write", _first(_PERSIST_WRITE, text))
+    for i, m in enumerate(_PERSIST_PATH.finditer(text)):
+        if i > 50:
+            break
+        w = _PERSIST_WRITE.search(text, max(0, m.start() - 1500), m.end() + 1500)
+        if w:  # the persistence location and a write must be close together
+            put("persist_path", _at(text, m.start()))
+            put("persist_write", _at(text, w.start()))
+            break
     if _RC_FILE.search(text) and re.search(r"appendFile|>>|open\([^)]*[\"']a", text):
         put("rc_write", _first(_RC_FILE, text))
 
     if is_code:
-        put("padding", _first(_PADDING, text))
+        put("padding", _padding_hit(text))
         put("bidi", _first(_BIDI, text))
         put("invisible", _first(_INVISIBLE_RUN, text))
         if "invisible" not in t:
@@ -320,11 +364,12 @@ def analyze_text(text: str, is_code: bool, is_python: bool = False) -> tuple[dic
         if len(_HEX_ESCAPES.findall(text)) >= 30:
             put("hex_escapes", _first(_HEX_ESCAPES, text))
         for i, line in enumerate(text.splitlines(), 1):
-            if len(line) > 2000:
+            if len(line) > 2000 and not line.lstrip().startswith(("//# sourceMappingURL=", "//@ sourceMappingURL=")):
                 put("long_line", (i, snippet(line, 0)))
                 break
         blob = _BIG_BLOB.search(text)
-        if blob and not re.search(r"(base64,|data:)\s*$", text[max(0, blob.start() - 40):blob.start()]):
+        if blob and not re.search(r"(base64,|data:)\s*$", text[max(0, blob.start() - 40):blob.start()]) \
+                and not blob.group(0).startswith("AGFzbQ"):  # "\0asm": an embedded WebAssembly module
             put("big_blob", _first(_BIG_BLOB, text))
 
     for m in _B64_TOKEN.finditer(text):
@@ -356,7 +401,7 @@ COMBOS = [
     ("STEALER", BLOCK, "Reads where secrets are stored ({cred}) and talks to a webhook or raw IP address",
      {"cred"}, {"exfil_host", "raw_ip"}, "cred", "cred"),
     ("CRED-NET", REVIEW, "Reads where secrets are stored ({cred}) and has network code", {"cred"}, {"net", "socket"}, "cred", "cred"),
-    ("CRED-ACCESS", REVIEW, "References where high-value secrets are stored ({cred_hv})", {"cred_hv"}, None, "cred_hv", "cred"),
+    ("CRED-ACCESS", SIGNAL, "References where high-value secrets are stored ({cred_hv})", {"cred_hv"}, None, "cred_hv", "cred"),
     ("CRED-REF", SIGNAL, "References where secrets are stored ({cred})", {"cred"}, None, "cred", "cred"),
     ("ENV-EXFIL", BLOCK, "Collects all environment variables (API keys live there) and has network code",
      {"env_dump"}, NET_ANY, "env_dump", None),
@@ -385,7 +430,7 @@ COMBOS = [
     ("EXFIL-HOST+DATA", BLOCK, "Sends data to a webhook/paste-style endpoint and gathers local data",
      {"exfil_host"}, {"home_walk", "spy", "env_dump"}, "exfil_host", None),
 ]
-PROXIMITY_RULES = {"LOADER", "DECODE-EXEC", "ASSET-EXEC"}
+PROXIMITY_RULES = {"LOADER", "DECODE-EXEC", "ASSET-EXEC", "ENV-EXFIL"}
 PROXIMITY_WINDOW = 1500  # characters: real loaders keep fetch/decode and eval close together
 
 # Signals that count toward the "several weak signals in one file" rule.
@@ -430,7 +475,7 @@ def combine(path: str, traits: dict[str, tuple[int, str]], labels: dict[str, str
             continue
         line, ev = traits[anchor]
         if rid in PROXIMITY_RULES and pos is not None:
-            other = next(iter(req - {anchor}))
+            other = next(iter(req - {anchor}), "net")
             if pos.get(other) and pos.get(anchor):
                 best = _closest(pos[other], pos[anchor])
                 if best[0] > PROXIMITY_WINDOW:

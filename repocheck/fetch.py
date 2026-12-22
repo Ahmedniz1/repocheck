@@ -173,3 +173,39 @@ def _cat_batch(cwd: str, shas: list[str]) -> dict[str, bytes]:
         result[sha] = out[start:start + size]
         pos = start + size + 1
     return result
+
+
+def load_archive_bytes(name: str, blob: bytes) -> Repo:
+    """Read a package archive (.tgz / .tar.gz / .whl / .zip) entirely in memory: nothing touches the disk."""
+    import io
+    import tarfile
+    import zipfile
+    entries: list[tuple[str, bytes | None, int]] = []
+    if blob[:2] == b"\x1f\x8b" or blob[257:262] == b"ustar":
+        with tarfile.open(fileobj=io.BytesIO(blob)) as t:
+            for m in t.getmembers():
+                if m.isfile():
+                    data = t.extractfile(m).read() if m.size <= MAX_FILE_BYTES else None
+                    entries.append((m.name, data, m.size))
+    else:
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            for i in z.infolist():
+                if not i.is_dir():
+                    entries.append((i.filename, z.read(i) if i.file_size <= MAX_FILE_BYTES else None, i.file_size))
+    # drop a single wrapper folder ("package/", "name-1.0/")
+    tops = {p.replace("\\", "/").lstrip("./").split("/")[0] for p, _, _ in entries}
+    strip = len(tops) == 1 and all("/" in p.replace("\\", "/").lstrip("./") for p, _, _ in entries)
+    repo = Repo(name=name, files={})
+    for p, data, size in entries:
+        rel = p.replace("\\", "/").lstrip("./")
+        if strip:
+            rel = rel.split("/", 1)[1]
+        parts = rel.split("/")
+        if any(x in SKIP_DIRS for x in parts):
+            continue
+        bulky = next((i for i, x in enumerate(parts[:-1]) if x in BULKY_DIRS), None)
+        if bulky is not None:
+            repo.bulky_dirs.add("/".join(parts[:bulky + 1]))
+            continue
+        repo.files[rel] = RepoFile(rel, data, size)
+    return repo

@@ -403,7 +403,7 @@ class Inventory:
         bs = obj.get("build-system") or {}
         bp = bs.get("backend-path")
         if bp:
-            self.findings.append(Finding("PY-INTREE-BACKEND", REVIEW, path, self.line_of(text, "backend-path"),
+            self.findings.append(Finding("PY-INTREE-BACKEND", SIGNAL, path, self.line_of(text, "backend-path"),
                                          "Python build uses a build backend from inside this repo (runs on pip install)",
                                          snippet(f"build-backend = {bs.get('build-backend')}"), "trigger"))
             mod = str(bs.get("build-backend", "")).split(":")[0].replace(".", "/")
@@ -483,7 +483,12 @@ class Inventory:
     def _repo_level(self):
         repo = self.repo
         for path, desc in sorted(self.binaries.items()):
-            self.findings.append(Finding("BINARY", REVIEW, path, 1,
+            ext = posixpath.splitext(path)[1].lower()
+            # Standalone programs deserve a look; native libraries, prebuilt addons, data blobs and known
+            # launchers are normal in packages and only matter if something runs them (RUNS-BINARY).
+            standalone = ext not in data.NATIVE_LIB_EXT and "/prebuilds/" not in "/" + path \
+                and not data.KNOWN_LAUNCHER_RE.search(path)
+            self.findings.append(Finding("BINARY", REVIEW if standalone else SIGNAL, path, 1,
                                          f"Committed {desc}: cannot be inspected; do not run it unless you trust the source",
                                          "", "binary"))
         for link, target in repo.symlinks:
