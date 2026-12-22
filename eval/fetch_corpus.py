@@ -26,12 +26,18 @@ import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from repocheck.data import POPULAR_NPM, POPULAR_PYPI  # noqa: E402
-from holdout import HOLDOUT_NPM, HOLDOUT_PYPI  # noqa: E402
+from holdout import HOLDOUT2_NPM, HOLDOUT2_PYPI, HOLDOUT_NPM, HOLDOUT_PYPI  # noqa: E402
+
+def _fresh(names, *seen):
+    taken = {n.lower() for group in seen for n in group}
+    return [n for n in dict.fromkeys(names) if n.lower() not in taken]
+
 
 BENIGN_SETS = {
     "popular": (POPULAR_NPM, POPULAR_PYPI),  # used for tuning
-    "holdout": ([n for n in dict.fromkeys(HOLDOUT_NPM) if n not in POPULAR_NPM],  # measuring only
-                [n for n in dict.fromkeys(HOLDOUT_PYPI) if n.lower() not in {x.lower() for x in POPULAR_PYPI}]),
+    "holdout": (_fresh(HOLDOUT_NPM, POPULAR_NPM), _fresh(HOLDOUT_PYPI, POPULAR_PYPI)),  # holdout 1: used for tuning on 2026-12-23
+    "holdout2": (_fresh(HOLDOUT2_NPM, POPULAR_NPM, HOLDOUT_NPM),  # untouched: the honest false-alarm number
+                 _fresh(HOLDOUT2_PYPI, POPULAR_PYPI, HOLDOUT_PYPI)),
 }
 
 DATASET = "https://github.com/DataDog/malicious-software-packages-dataset"

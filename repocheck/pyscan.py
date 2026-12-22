@@ -16,6 +16,13 @@ NET_PREFIXES = ("requests.", "httpx.", "urllib.request.", "urllib2.", "urllib3."
                 "pycurl.", "socket.", "websocket.", "websockets.", "ftplib.", "telnetlib.", "wget.", "web3.",
                 "tronpy.", "dns.resolver.")
 NET_LEAF = {"urlopen", "urlretrieve"}
+def _has_blob(node) -> bool:
+    """A hard-coded encoded blob inside the expression (not a short key like dct.get("name"))."""
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)) and len(n.value) >= 64
+               for n in ast.walk(node))
+
+
+DESERIALIZE = {"pickle.loads", "marshal.loads", "cPickle.loads", "dill.loads", "cloudpickle.loads"}
 DECODE_EXACT = {"bytes.fromhex", "bytearray.fromhex", "codecs.decode", "marshal.loads"}
 DECODE_LEAF = ("b64decode", "b32decode", "b85decode", "a85decode", "decodebytes", "unhexlify", "a2b_base64",
                "a2b_hex", "decompress", "fromhex", "decrypt")
@@ -245,7 +252,9 @@ def analyze_python(path: str, text: str) -> tuple[dict[str, tuple[int, str]], li
             if "net" in k:
                 findings.append(Finding("PY-LOADER", BLOCK, path, ln,
                                         f"Passes data downloaded from the internet into {base}() (runs it as code)", ev(ln), "taint"))
-            elif "decode" in k:
+            elif "decode" in k and (base not in DESERIALIZE or "net" in k or _has_blob(arg)):
+                # unpickling decoded data from storage/a database is a normal job-store pattern;
+                # unpickling a hard-coded or downloaded blob is not
                 findings.append(Finding("PY-DECODE-EXEC", BLOCK, path, ln,
                                         f"Decodes hidden data and passes it to {base}() (runs it as code)", ev(ln), "taint"))
             elif "file" not in k and base not in ("compile", "execfile", "runpy.run_path"):

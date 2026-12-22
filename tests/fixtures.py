@@ -374,6 +374,19 @@ BENIGN = [
                         '"deploy":"sh scripts/deploy.sh"}}',
         "scripts/deploy.sh": 'curl -fsS -u "$USER:$DEPLOY_TOKEN" -T dist.tgz https://artifacts.example.com/upload\n',
     }),
+    ("B31 job store unpickles saved jobs", "safe", {
+        "scheduler/store.py": "import pickle\nfrom base64 import b64decode\n\n"
+                              "def load_job(row):\n    return pickle.loads(b64decode(row['job_state']))\n",
+    }),
+    ("B32 key-name table with a direction mark as data", "safe", {
+        "keys/names.py": "NAMES = {\n    'pop directional formatting': '\u202c',\n    'enter': '\\n',\n}\n",
+    }),
+    ("B33 process manager writes a systemd unit (library code)", "review", {
+        "package.json": '{"name":"procman","version":"1.0.0","main":"lib/api.js"}',
+        "lib/api.js": "module.exports = require('./startup');\n",
+        "lib/startup.js": "const fs=require('fs');\nfunction install(name, unit){\n"
+                          "  fs.writeFileSync('/etc/systemd/system/' + name + '.service', unit);\n}\nmodule.exports={install};\n",
+    }),
     ("B27 postinstall downloads a browser into a home-folder cache", "safe", {
         "package.json": '{"name":"headless","version":"1.0.0","scripts":{"postinstall":"node install.js"}}',
         "install.js": "const os=require('os'),path=require('path'),https=require('https'),fs=require('fs');\n"

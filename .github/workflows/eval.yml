@@ -16,9 +16,9 @@ on:
         description: "Random seed for sample selection"
         default: "1"
       benign_set:
-        description: "Legitimate packages: popular (tuning set) or holdout (never tuned on)"
+        description: "Legitimate packages: popular / holdout (both tuned on) or holdout2 (untouched)"
         type: choice
-        options: [popular, holdout]
+        options: [popular, holdout, holdout2]
         default: popular
       features:
         description: "Add code-free feature report (API names only) for diagnosis"

@@ -249,6 +249,7 @@ def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tu
 
 # ============================================================ generic (any text)
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
+_BIDI_DATA = re.compile("([\"'])[\u202a-\u202e\u2066-\u2069]{1,2}\\1")
 # Variation selectors / tag characters / Hangul fillers: what invisible-payload attacks use. Zero-width
 # spaces and joiners are left to the weak "zero_width" trait: frameworks use them as markers.
 _INVISIBLE_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef\U000e0000-\U000e007f\u3164\uffa0\u115f\u1160]{8,}")
@@ -376,7 +377,8 @@ def analyze_text(text: str, is_code: bool, is_python: bool = False) -> tuple[dic
 
     if is_code:
         put("padding", _padding_hit(text))
-        put("bidi", _first(_BIDI, text))
+        # a direction mark that is the whole of a string literal is data (key-name/Unicode tables), not a disguise
+        put("bidi", _first(_BIDI, _BIDI_DATA.sub("", text)) and _first(_BIDI, text))
         put("invisible", _first(_INVISIBLE_RUN, text))
         if "invisible" not in t:
             put("zero_width", _first(_ZERO_WIDTH, text))

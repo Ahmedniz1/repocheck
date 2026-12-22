@@ -22,6 +22,14 @@ TASTE_ONLY_IN_BUILD = {"OBFUSCATED"}  # expected in minified/vendored output
 CONTEXT_SENSITIVE = {"DOWNLOAD-RUN", "RC-WRITE", "CRED-NET"}
 # Install-time recon shapes: only meaningful in a file that runs automatically (install hooks, setup.py).
 AUTO_ONLY = {"RECON-NET", "EXFIL-HOST"}
+# "Can do something dangerous" shapes that ordinary tools also have (module loaders, service managers, security
+# tools describing attacks). They block only where the file runs on its own; elsewhere they are a review.
+LOADER_SHAPES = {"LOADER", "DECODE-EXEC", "ASSET-EXEC"}
+# The same behaviour seen by two analyzers counts once when deciding "several independent findings".
+FAMILY = {"SH-PERSIST": "PERSISTENCE", "PY-LOADER": "LOADER", "SH-PIPE-EXEC": "LOADER", "SH-SUBST-EXEC": "LOADER",
+          "PY-DECODE-EXEC": "DECODE-EXEC", "SH-B64-EXEC": "DECODE-EXEC"}
+_UNIX_SERVICE = re.compile(r"systemd|cron|Launch(?:Agents|Daemons)|launchctl|init\.d", re.I)
+_ABOUT_BIDI = re.compile(r"trojan.?source|bidirectional|\bbidi\b", re.I)
 # Capability combos that need code to act; in an untriggered data file (e.g. a security product's rule list) they are content.
 DATA_INERT = {"STEALER", "CRED-NET", "KEY-HUNT", "ENV-EXFIL", "EXFIL-HOST+DATA", "RECON-EXFIL", "RECON-NET", "EXFIL-HOST",
               "SPY", "PERSISTENCE"}
@@ -152,6 +160,23 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
             if c.rule in CONTEXT_SENSITIVE and ctx not in ("auto", "run"):
                 c.severity = SIGNAL
             content.append(c)
+        n_strong = len({FAMILY.get(c.rule, c.rule) for c in content if c.severity != SIGNAL})
+        for c in content:
+            if c.severity != BLOCK or n_strong >= 2:  # several independent findings in one file: keep the block
+                continue
+            why = None
+            unix_service = c.rule == "PERSISTENCE" and _UNIX_SERVICE.search(c.evidence or "")
+            if c.rule == "LOADER" and ctx not in ("auto", "run"):
+                why = "nothing in this project runs this file; module loaders also fetch and evaluate code"
+            elif unix_service and ctx != "auto":
+                why = "service/cron/launchd management outside an install hook; admin tools do this legitimately"
+            elif c.rule in LOADER_SHAPES and in_build and ctx == "run":
+                why = "inside bundled build output; module loaders do this legitimately"
+            elif c.rule == "BIDI-UNICODE" and ctx not in ("auto", "run") and _ABOUT_BIDI.search(text):
+                why = "the file itself discusses bidirectional-text attacks (e.g. a security tool's sample)"
+            if why:
+                c.severity = REVIEW
+                c.notes.append(why)
         strong = {c.rule for c in content if c.severity != SIGNAL}
         if in_build and not ctx and len(strong) < 2:  # shipped output that nothing here runs, single finding
             for c in content:

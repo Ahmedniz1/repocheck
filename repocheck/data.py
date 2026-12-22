@@ -185,8 +185,8 @@ INTERPRETERS = {"node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "py
 KNOWN_INSTALLER_HOSTS = re.compile(
     r"https?://(?:sh\.rustup\.rs|astral\.sh|get\.docker\.com|deno\.land|bun\.sh|dlang\.org|"
     r"install\.python-poetry\.org|get\.pnpm\.io|pyenv\.run|get\.rvm\.io|ollama\.com|"
-    r"raw\.githubusercontent\.com/(?:nvm-sh|Homebrew)/|sdk\.cloud\.google\.com|nixos\.org|"
-    r"install\.determinate\.systems|get\.helm\.sh|cli\.github\.com)[/\s\"']", re.I)
+    r"sdk\.cloud\.google\.com|nixos\.org|install\.determinate\.systems|get\.helm\.sh|cli\.github\.com)[/\s\"']|"
+    r"https?://raw\.githubusercontent\.com/(?:nvm-sh|creationix|Homebrew)/", re.I)
 # Native libraries and launchers that legitimately ship inside packages.
 NATIVE_LIB_EXT = {".dll", ".so", ".dylib", ".node", ".pyd", ".bin", ".jar"}
 KNOWN_LAUNCHER_RE = re.compile(r"(^|/)(setuptools|distlib)/(cli|gui|t|w)(-?(32|64|arm|arm64|64-arm))?\.exe$")
