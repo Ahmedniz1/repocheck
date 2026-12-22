@@ -240,7 +240,7 @@ _PADDING = re.compile(r"(\S[ \t]{150,}|^[ \t]{150,})(?=\S)")
 _OBF_HEX_IDS = re.compile(r"\b_0x[0-9a-f]{4,6}\b")
 _JSFUCK = re.compile(r"(?:\[\]\+!?\[\]|\(!\[\]\+\[\]\)|\+!\+\[\]){8,}")
 _PACKER = re.compile(r"eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[rd]\s*\)")
-_PY_OBF = re.compile(r"pyarmor|__pyarmor__|from\s+pytransform\s+import|exec\s*\(\s*\(?\s*_\s*\)\s*\(")
+_PY_OBF = re.compile(r"from\s+pyarmor_runtime\w*\s+import|__pyarmor__\s*\(|from\s+pytransform\s+import|exec\s*\(\s*\(?\s*_\s*\)\s*\(")
 _HEX_ESCAPES = re.compile(r"(?:\\x[0-9a-fA-F]{2}){4,}")
 _B64_TOKEN = re.compile(r"(?<![A-Za-z0-9+/_-])(aHR0c[A-Za-z0-9+/_-]{10,}={0,2})(?![A-Za-z0-9+/=_-])")
 _BIG_BLOB = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{3000,}={0,2}")
@@ -324,7 +324,16 @@ def analyze_text(text: str, is_code: bool, is_python: bool = False) -> tuple[dic
             put("cred_hv", cats[hv[0]], ", ".join(sorted(hv)))
         if len(cats) >= 2:
             put("cred_multi", first[1], ", ".join(sorted(cats)))
-    put("exfil_host", _first(data.EXFIL_HOST_RE, text))
+    m = data.EXFIL_HOST_RE.search(text)
+    if m:
+        put("exfil_host", _at(text, m.start()), m.group(0).strip("./"))
+    srcs = []
+    for label, rx in data.RECON_SOURCES:
+        rm = rx.search(text)
+        if rm:
+            srcs.append((rm.start(), label))
+    if srcs and any(lbl != "network interfaces" for _, lbl in srcs):
+        put("recon", _at(text, min(srcs)[0]), ", ".join(sorted({lbl for _, lbl in srcs})))
     put("payload_host", _first(data.PAYLOAD_HOST_RE, text))
     for m in data.RAW_IP_URL_RE.finditer(text):
         a, b, c, d = (int(x) for x in m.groups())
@@ -427,6 +436,14 @@ COMBOS = [
     ("DOWNLOAD-START", REVIEW, "Downloads a file and opens/starts it", {"download_start"}, None, "download_start", None),
     ("DOWNLOAD-RUN", REVIEW, "Downloads a file, writes it to disk and starts a process",
      {"net", "file_write", "chmod_exec"}, None, "file_write", None),
+    # Install-time reconnaissance (dependency confusion and friends). Scan.py keeps these to files that run on
+    # their own: legitimate libraries read the hostname and talk to the network all the time.
+    ("RECON-EXFIL", BLOCK, "Collects machine identity ({recon}) and talks to a webhook/out-of-band endpoint ({exfil_host})",
+     {"recon", "exfil_host"}, None, "recon", "recon"),
+    ("RECON-NET", REVIEW, "Collects machine identity ({recon}) and has network code", {"recon"}, {"net", "socket", "raw_ip"},
+     "recon", "recon"),
+    ("EXFIL-HOST", REVIEW, "Contacts a webhook/out-of-band data-catching endpoint ({exfil_host})", {"exfil_host"}, None,
+     "exfil_host", None),
     ("EXFIL-HOST+DATA", BLOCK, "Sends data to a webhook/paste-style endpoint and gathers local data",
      {"exfil_host"}, {"home_walk", "spy", "env_dump"}, "exfil_host", None),
 ]
@@ -447,7 +464,7 @@ WEAK_LABELS = {
     "browser_dir": "references browser profile folders", "key_hunt": "regexes for secret key formats",
     "env_dump": "collects all environment variables", "asset_read": "reads image/font files",
     "net": "network access", "proc_exec": "starts processes", "socket": "socket connection",
-    "cred": "secret locations", "cred_hv": "high-value secret locations", "cred_multi": "several secret locations",
+    "recon": "machine identity (hostname/user)", "cred": "secret locations", "cred_hv": "high-value secret locations", "cred_multi": "several secret locations",
 }
 
 

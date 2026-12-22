@@ -88,9 +88,21 @@ LOCAL_STATE_RE = re.compile(r"Local State")
 # ------------------------------------------------------------ hosts
 # Places stolen data is commonly sent to.
 EXFIL_HOST_RE = re.compile(
-    r"discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot|webhook\.site|\.pipedream\.net|requestbin|"
+    r"discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot|webhook\.site|\.pipedream\.net|requestbin\.(?:com|net|io)|"
     r"\.ngrok(?:-free)?\.(?:io|app|dev)|\.oast\.(?:fun|me|pro|live|site|online)|interact\.sh|burpcollaborator\.net|"
-    r"\.trycloudflare\.com|hookbin\.com|beeceptor\.com", re.I)
+    r"\.trycloudflare\.com|hookbin\.com|beeceptor\.com|"
+    # out-of-band "catcher" services used to confirm a payload ran (dependency-confusion recon)
+    r"oastify\.com|burpcollaborator\.(?:net|com)|interactsh|canarytokens\.(?:com|org)|dnslog\.(?:cn|link|pw)|"
+    r"ceye\.io|requestrepo\.com|requestcatcher\.com|webhook\.cool|\.loca\.lt\b|serveo\.net|localtunnel\.me", re.I)
+# Machine identity sources: what dependency-confusion / recon packages collect and send home at install time.
+RECON_SOURCES = [
+    ("hostname", re.compile(r"\bos\s*\.\s*hostname\s*\(|socket\s*\.\s*gethostname\s*\(|platform\s*\.\s*node\s*\(|"
+                            r"\bgethostname\s*\(|os\s*\.\s*uname\s*\(\s*\)\s*(?:\.\s*nodename|\[\s*1\s*\])|\$env:COMPUTERNAME|%COMPUTERNAME%")),
+    ("username", re.compile(r"\bos\s*\.\s*userInfo\s*\(|getpass\s*\.\s*getuser\s*\(|os\s*\.\s*getlogin\s*\(|\bwhoami\b|"
+                            r"process\.env\.USER(?:NAME)?\b|environ(?:\.get\s*\(|\[)\s*[\"']USER(?:NAME)?[\"']|\$env:USERNAME")),
+    ("network interfaces", re.compile(r"networkInterfaces\s*\(|\bifconfig\b|\bipconfig\b|\bget_?mac\b|uuid\s*\.\s*getnode\s*\(|"
+                                      r"\bnetifaces\b")),
+]
 # Places loaders commonly fetch payloads from (legitimate services, abused).
 PAYLOAD_HOST_RE = re.compile(
     r"jsonkeeper\.com|jsonbin\.io|api\.npoint\.io|npoint\.io|pastebin\.com/raw|paste\.ee|rentry\.co|hastebin|"

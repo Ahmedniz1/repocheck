@@ -20,6 +20,11 @@ CONFIG_EXT = {".json", ".jsonc", ".json5", ".yml", ".yaml", ".toml", ".ini", ".c
 TASTE_ONLY_IN_BUILD = {"OBFUSCATED"}  # expected in minified/vendored output
 # Legitimate in libraries and tools; only worth a review when the file runs on its own.
 CONTEXT_SENSITIVE = {"DOWNLOAD-RUN", "RC-WRITE", "CRED-NET"}
+# Install-time recon shapes: only meaningful in a file that runs automatically (install hooks, setup.py).
+AUTO_ONLY = {"RECON-NET", "EXFIL-HOST"}
+# Capability combos that need code to act; in an untriggered data file (e.g. a security product's rule list) they are content.
+DATA_INERT = {"STEALER", "CRED-NET", "KEY-HUNT", "ENV-EXFIL", "EXFIL-HOST+DATA", "RECON-EXFIL", "RECON-NET", "EXFIL-HOST",
+              "SPY", "PERSISTENCE"}
 
 
 @dataclass
@@ -108,6 +113,10 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
         for k, v in gt.items():
             traits.setdefault(k, v)
         combos = combine(path, traits, labels, pos)
+        if kind == "config" and not ctx:  # a data file nothing runs cannot steal or send anything by itself
+            for c in combos:
+                if c.rule in DATA_INERT:
+                    c.severity = SIGNAL
         if "_ast_ok" in traits:
             combos = [c for c in combos if c.rule not in ("LOADER", "DECODE-EXEC", "ASSET-EXEC")]
         in_build = bool(data.BUILD_OUTPUT_RE.search(path))
@@ -136,6 +145,10 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                 c.severity = SIGNAL
             if in_build and c.rule == "BIDI-UNICODE":
                 c.severity = SIGNAL  # minified/vendored data tables (e.g. Unicode regex ranges)
+            if (c.rule in CONTEXT_SENSITIVE or c.rule == "RECON-EXFIL") and ctx not in ("auto", "run"):
+                c.severity = SIGNAL
+            if c.rule in AUTO_ONLY and ctx != "auto":
+                c.severity = SIGNAL
             if c.rule in CONTEXT_SENSITIVE and ctx not in ("auto", "run"):
                 c.severity = SIGNAL
             content.append(c)
