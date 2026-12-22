@@ -168,7 +168,7 @@ JS_TRAITS = {
     "c2_handler": re.compile(r"\.on\s*\(\s*[\"'](?:cmd|command|exec|execute|shell|run|eval|task)[\"']"),
     "env_dump": re.compile(
         r"JSON\s*\.\s*stringify\s*\(\s*process\.env\s*[,)]|"
-        r"Object\s*\.\s*(?:keys|entries|values)\s*\(\s*process\.env\s*\)(?!\s*\.\s*(?:filter|find|some|every|includes|indexOf)\b)|"
+        r"Object\s*\.\s*(?:keys|entries|values)\s*\(\s*process\.env\s*\)|"
         r"\b(?:data|body|payload|params|env_data|envData)\s*:\s*(?:JSON\.stringify\(\s*)?process\.env\s*[,})]|"
         r"\.(?:send|write|post|emit)\s*\([^)]*\bprocess\.env\s*[,)]"),
     "spy": re.compile(r"clipboardy|\bpbpaste\b|Get-Clipboard|screenshot-desktop|node-global-key-listener|\biohook\b|"

@@ -91,6 +91,8 @@ def main():
                                 "title": f.title[:160], "evidence": f.evidence[:160]} for f in rep.findings[:10]]
         elif label == "malicious":
             row["paths"] = sorted({f.path for f in rep.findings})[:10]
+            # our own rule titles only (they name the weak signs), never sample code
+            row["signals"] = sorted({f"{f.rule}: {f.title[:140]}" for f in rep.signals})[:12]
         rows.append(row)
         if len(rows) % 50 == 0:
             print(f"scanned {len(rows)} ({time.time() - t0:.0f}s)", flush=True)

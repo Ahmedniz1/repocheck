@@ -103,8 +103,8 @@ RAW_IP_URL_RE = re.compile(r"https?://(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})
 def is_public_ip(a: int, b: int, c: int, d: int) -> bool:
     if a in (0, 10, 127) or a >= 224:
         return False
-    if (a, b, c, d) in ((1, 2, 3, 4), (8, 8, 8, 8), (8, 8, 4, 4), (1, 1, 1, 1), (1, 0, 0, 1), (9, 9, 9, 9)):
-        return False  # placeholder and public-DNS addresses seen in docs and tests
+    if (a, b, c, d) == (1, 2, 3, 4):
+        return False  # the classic placeholder address in docs and tests
     if a == 169 and b == 254:
         return False
     if a == 172 and 16 <= b <= 31:

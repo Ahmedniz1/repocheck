@@ -141,7 +141,7 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
         strong = {c.rule for c in content if c.severity != SIGNAL}
         if in_build and not ctx and len(strong) < 2:  # shipped output that nothing here runs, single finding
             for c in content:
-                if c.severity != SIGNAL:
+                if c.severity != SIGNAL and c.rule not in ("B64-URL", "HIDDEN-CODE"):  # disguises, not library habits
                     c.severity = downgrade(c.severity)
                     c.notes.append("in build output / bundled files that nothing here runs")
         opaque = traits.get("dyn_exec_opaque") if kind == "py" else traits.get("dyn_exec")
