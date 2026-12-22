@@ -146,21 +146,31 @@ pattern is worth detecting. Keep fixtures in memory.
 467 randomly sampled real malicious npm/PyPI packages per seed, plus the latest release of 349
 popular legitimate packages:
 
-| | v0.1 (seed 1) | after tuning (seed 1) | after tuning (fresh seed 2) |
-|---|---|---|---|
-| Malicious detected (block or review) | 44.8% | 43.5% | 46.0% |
-| Malicious blocked | 33.4% | 31.7% | 34.0% |
-| Legitimate packages **blocked** | 15 (4.3%) | **0** | **0** |
-| Legitimate packages with any warning | 56 (16.0%) | 14 (4.0%) | 14 (4.0%) |
+| | v0.1 (seed 1) | false-alarm tuning (seed 2) | + install-recon rules (seed 2) | + install-recon rules (**fresh seed 3**) |
+|---|---|---|---|---|
+| Malicious detected (block or review) | 44.8% | 46.0% | 59.7% | **57.4%** |
+| Malicious blocked | 33.4% | 34.0% | 43.3% | 41.3% |
+| Legitimate packages **blocked** | 15 (4.3%) | **0** | **0** | **0** |
+| Legitimate packages with any warning | 56 (16.0%) | 14 (4.0%) | 14 (4.0%) | 14 (4.0%) |
+
+Seed 1 tracks seed 2 (43.5% → 58.5% detected). Seed 3 was not used to design anything.
+By bucket on seed 3: npm malicious 46%, npm compromised 57%, PyPI malicious 72%, PyPI
+compromised 29% (5/17).
+
+The install-recon rules came from a code-free feature report of the misses (`--features`:
+which API families appear in each file, never the code). Install scripts that read the
+hostname or username and phone home, or contact out-of-band "catcher" hosts, made up 139 of
+516 misses on seeds 1 and 2, and 0 of 345 legitimate packages.
 
 Caveats:
 - The legitimate set is the same 349 packages the false alarms were tuned on, so 4.0% is
   optimistic. A fresh legitimate set is needed for an unbiased number.
 - These are registry packages, not "clone and run" repos.
-- What the misses look like (fresh sample, 252 missed): about 145 show nothing the rules
-  recognise beyond a long line. About 60 reference a webhook/out-of-band endpoint (the
-  shape of install-time reconnaissance), and 25 contact a raw IP. Those last two groups are
-  the next rules to add.
+- What is still missed (about 42%): compromised releases of real libraries, where a small
+  injected payload sits inside a lot of legitimate code; packages with no code files in the
+  sample; and code that only runs on import, which looks like ordinary library code at
+  this level of detail. None of these separated cleanly from legitimate packages in the
+  feature report, so no rules were added for them.
 
 ## Not covered (by design or not yet)
 
