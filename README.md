@@ -146,31 +146,38 @@ pattern is worth detecting. Keep fixtures in memory.
 467 randomly sampled real malicious npm/PyPI packages per seed, plus the latest release of 349
 popular legitimate packages:
 
-| | v0.1 (seed 1) | false-alarm tuning (seed 2) | + install-recon rules (seed 2) | + install-recon rules (**fresh seed 3**) |
+| | v0.1 (seed 1) | false-alarm tuning (seed 2) | + install-recon rules (fresh seed 3) | + install-hook rule (seed 3) |
 |---|---|---|---|---|
-| Malicious detected (block or review) | 44.8% | 46.0% | 59.7% | **57.4%** |
-| Malicious blocked | 33.4% | 34.0% | 43.3% | 41.3% |
-| Legitimate packages **blocked** | 15 (4.3%) | **0** | **0** | **0** |
-| Legitimate packages with any warning | 56 (16.0%) | 14 (4.0%) | 14 (4.0%) | 14 (4.0%) |
+| Malicious detected (block or review) | 44.8% | 46.0% | 57.4% | **63.0%** |
+| Malicious blocked | 33.4% | 34.0% | 41.3% | 45.6% |
 
-Seed 1 tracks seed 2 (43.5% → 58.5% detected). Seed 3 was not used to design anything.
-By bucket on seed 3: npm malicious 46%, npm compromised 57%, PyPI malicious 72%, PyPI
-compromised 29% (5/17).
+False alarms, measured two ways:
 
-The install-recon rules came from a code-free feature report of the misses (`--features`:
-which API families appear in each file, never the code). Install scripts that read the
-hostname or username and phone home, or contact out-of-band "catcher" hosts, made up 139 of
-516 misses on seeds 1 and 2, and 0 of 345 legitimate packages.
+| Legitimate packages | Tuning set (349, rules were adjusted on these) | **Holdout (342, never tuned on)** |
+|---|---|---|
+| Blocked | 0 | **8 (2.3%)** |
+| Any warning (block or review) | 14 (4.0%) | **31 (9.1%)** |
+
+**The holdout is the honest number.** The 8 false blocks are tools whose normal job looks
+like malware: service/cron managers (pm2, ansible-core, salt; PERSISTENCE), module loaders
+(monaco-editor, webdriverio; LOADER/DECODE-EXEC), job storage (apscheduler; pickle of
+decoded data), and direction-changing Unicode kept as data (bandit, keyboard). None of them
+is in a file that runs automatically.
+
+How the detection gains were found: a code-free feature report of the misses (`--features`:
+which API families and install-hook command words appear, never the code).
+- Install scripts that read the hostname or username and phone home, or contact
+  out-of-band "catcher" hosts: 139 of 516 misses on seeds 1-2.
+- package.json-only packages whose install hook is a one-liner sending `$(whoami)`,
+  `$(hostname)` or `/etc/passwd` to a server: 22 of 188 remaining misses on seed 2.
+- No legitimate package (tuning or holdout) has either shape.
 
 Caveats:
-- The legitimate set is the same 349 packages the false alarms were tuned on, so 4.0% is
-  optimistic. A fresh legitimate set is needed for an unbiased number.
 - These are registry packages, not "clone and run" repos.
-- What is still missed (about 42%): compromised releases of real libraries, where a small
-  injected payload sits inside a lot of legitimate code; packages with no code files in the
-  sample; and code that only runs on import, which looks like ordinary library code at
-  this level of detail. None of these separated cleanly from legitimate packages in the
-  feature report, so no rules were added for them.
+- What is still missed (about 37%): compromised releases of real libraries, where a small
+  injected payload sits inside a lot of legitimate code (npm compromised: 59%, PyPI
+  compromised: 5/17); and code that only runs on import, which looks like ordinary library
+  code at this level of detail.
 
 ## Not covered (by design or not yet)
 
