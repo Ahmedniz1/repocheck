@@ -141,6 +141,25 @@ Do not lay the fixtures out on disk on Windows. Defender quarantines the fake fo
 as `Trojan:Script/MalTask.A`. That is a false positive on inert text, but it confirms the
 pattern is worth detecting. Keep fixtures in memory.
 
+### Real-package results (static, offline, GitHub-hosted VM)
+
+467 randomly sampled real malicious npm/PyPI packages per seed, plus the latest release of 349
+popular legitimate packages:
+
+| | v0.1 (seed 1) | after tuning (seed 1) | after tuning (fresh seed 2) |
+|---|---|---|---|
+| Malicious detected (block or review) | 44.8% | 43.5% | 46.0% |
+| Malicious blocked | 33.4% | 31.7% | 34.0% |
+| Legitimate packages **blocked** | 15 (4.3%) | **0** | **0** |
+| Legitimate packages with any warning | 56 (16.0%) | 14 (4.0%) | 14 (4.0%) |
+
+Caveats:
+- The legitimate set is the same 349 packages the false alarms were tuned on, so 4.0% is
+  optimistic. A fresh legitimate set is needed for an unbiased number.
+- These are registry packages, not "clone and run" repos. Most misses are tiny packages whose
+  install script only sends hostname/username to a server (reconnaissance), which repocheck
+  deliberately doesn't flag as theft.
+
 ## Not covered (by design or not yet)
 
 - **Payloads downloaded at runtime.** Only the code that fetches them is analysed.
