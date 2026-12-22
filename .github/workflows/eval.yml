@@ -1,0 +1,57 @@
+# Real-malware evaluation in a disposable GitHub-hosted VM.
+#
+# The malicious samples are downloaded, unpacked and statically scanned INSIDE this runner only.
+# Nothing from them is executed, and the VM is destroyed when the job ends. The uploaded report
+# contains verdicts, rule ids and file paths, never sample code.
+
+name: real-malware-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      per_bucket:
+        description: "Malicious packages per bucket (npm/pypi x malicious_intent/compromised_lib)"
+        default: "150"
+      seed:
+        description: "Random seed for sample selection"
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PER_BUCKET: ${{ inputs.per_bucket }}
+      SEED: ${{ inputs.seed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regression suite (inert fixtures)
+        run: python -m unittest discover tests
+
+      - name: Fetch corpus (samples stay inside this VM)
+        run: python eval/fetch_corpus.py --out "$RUNNER_TEMP/corpus" --per-bucket "$PER_BUCKET" --seed "$SEED"
+
+      - name: Scan corpus (static analysis only)
+        run: python eval/run_eval.py --corpus "$RUNNER_TEMP/corpus" --out results
+
+      - name: Show summary
+        if: always()
+        run: test -f results/summary.md && cat results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload report (no sample code)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-seed-${{ inputs.seed }}
+          path: results/
+          retention-days: 30

@@ -1,0 +1,161 @@
+# repocheck
+
+Check an untrusted repository **before** you open it in your editor, install it or run it.
+Built for the "please clone and run my repo" attack: fake job-interview take-homes, fake
+AI tools, freelance "fix this bug" projects.
+
+`repocheck` never executes, installs or imports anything from the repository. Remote repos are
+fetched with `git clone --no-checkout` and read straight from git's object store, so no working
+tree is written and no hooks or submodules run.
+
+## Usage
+
+```
+python -m repocheck https://github.com/someone/take-home-task
+python -m repocheck path/to/already/cloned/folder
+python -m repocheck <target> --offline     # skip dependency lookups
+python -m repocheck <target> --verbose     # also show weak signals
+python -m repocheck <target> --json        # machine-readable
+```
+
+Or `pip install -e .` and use the `repocheck` command. Python 3.11+, no dependencies.
+
+Exit codes: `0` no known red flags, `1` review first, `2` don't run, `3` error.
+
+## What the verdict means
+
+| Verdict | Meaning |
+|---|---|
+| **DON'T RUN** | A high-confidence malicious pattern. Each finding points at a file and line with a plain explanation. |
+| **REVIEW FIRST** | Something unusual that is sometimes legitimate. Read the listed lines before running anything. |
+| **NO KNOWN RED FLAGS** | Nothing matched. Not a guarantee; see "Not covered" below. |
+
+Every report also lists **what runs without you asking** (install hooks, folder-open tasks, agent
+hooks) and **what runs when you start/build/test** (config files, entry points, their imports).
+
+## How it decides
+
+The tool is built around one invariant: malware in a repo needs a **trigger** (something that runs
+automatically) and a **capability** (download, decode, execute, steal, persist), and it often adds
+**concealment**.
+
+1. **Trigger inventory.** It finds everything that auto-runs:
+   - `package.json` lifecycle scripts and the scripts they call
+   - framework config files (next/vite/tailwind/eslint…) and their imports
+   - `.vscode/tasks.json` `folderOpen` tasks, and VS Code settings that point at repo files
+   - devcontainer `initializeCommand`
+   - `.claude/settings.json` hooks and MCP configs
+   - git hooks, `.envrc`, `setup.py`, in-tree build backends, `conftest.py`
+   - MSBuild Pre/PostBuild events, `build.rs`, Gradle, Composer scripts
+2. **Loaders (code that brings malware in).** It flags network data or decoded hidden strings that
+   flow into `eval`/`new Function`/`vm`/`exec`/`pickle`. In JS these must sit close together (real
+   loaders do; big libraries don't). Python uses real taint tracking on the AST. It also covers
+   shell download-and-execute cradles (`curl | sh`, `iex (iwr …)`, `powershell -enc`, LOLBins).
+3. **Embedded malware (what it does).** It looks for code that:
+   - reads high-value secrets (browser password stores, wallets, Keychain, messenger sessions) and has network code
+   - dumps all environment variables to the network
+   - hunts for other services' key formats
+   - opens reverse shells or command channels
+   - writes persistence (Run keys, Startup, LaunchAgents)
+4. **Concealment.** It looks for:
+   - code padded off-screen with whitespace
+   - bidi/invisible Unicode
+   - obfuscator output in source files
+   - base64 strings that decode to URLs
+   - "fonts/images" that are actually code
+5. **Dependencies.** Offline, it checks:
+   - git/URL dependencies
+   - lockfile entries resolving to unexpected hosts
+   - typo-shaped names (`expresss`)
+
+   Online (default), it adds:
+   - OSV known-malware (`MAL-`) advisories
+   - packages missing from the registry
+   - npm's security placeholders
+   - low download counts, combined with install scripts or very new versions
+
+   Only public package names and versions are sent.
+
+Severity is adjusted by context. The same pattern is louder in a file that auto-runs and quieter
+in an untriggered `test/` or `docs/` folder. Weak signals only surface when several appear
+together in a file that runs.
+
+## Testing without real malware
+
+`tests/fixtures.py` holds the test repos **in memory**, as text that is never executed:
+- 34 inert reproductions of documented techniques
+- 25 legitimate look-alikes
+- 3 known evasions
+
+All URLs use the reserved `.invalid` TLD or documentation-only IP ranges, and every encoded payload
+decodes to `print('inert…')`.
+
+```
+python tests/bench.py -v          # fixture benchmark
+python -m unittest discover tests # same, as a test
+python tests/real_repos.py        # false-alarm check on 20 popular real repos (fetched, never run)
+```
+
+Results at v0.1.0:
+
+| Check | Result |
+|---|---|
+| Malicious fixtures detected | 34 / 34 (29 / 29 expected-block blocked) |
+| Benign fixtures wrongly blocked | 0 / 25 |
+| Known-evasion fixtures | 3 / 3 flagged for review (not blocked) |
+| 20 popular repos (express, django, lodash, vite, langchain, puppeteer…) | 16 safe, 4 review, **0 blocked** |
+
+The 4 real-repo reviews are three findings inside library test files and one genuine GitHub-hosted
+dependency.
+
+The fixtures were written alongside the rules, so treat the fixture score as a regression
+suite, not an accuracy claim. The real-repo run is the honest false-alarm number, and the
+next step is a larger, independently sourced malicious corpus (see below).
+
+## Testing on real malware (off your machine)
+
+`.github/workflows/eval.yml` runs the real-world evaluation in a **disposable GitHub-hosted VM**.
+Nothing malicious ever touches your computer:
+
+1. `eval/fetch_corpus.py` lists Datadog's human-triaged `malicious-software-packages-dataset`
+   with a blob-less partial clone, which downloads file names only. It picks a random sample per bucket
+   (npm/PyPI × malicious-intent/compromised, one version per package) and downloads only those
+   zips. It also fetches the latest release of ~350 popular npm/PyPI packages as the benign set.
+2. `eval/run_eval.py` scans every sample statically. No sample is installed or run.
+3. The VM is destroyed. The downloadable report (`summary.md`, `results.json`) holds verdicts,
+   rule ids and file paths, plus short evidence for *benign* false alarms only. It never holds
+   malware code.
+
+Run it from the repo's **Actions** tab → *real-malware-eval* → *Run workflow*, or:
+
+```
+gh workflow run eval.yml -f per_bucket=150 -f seed=1
+gh run download --name eval-results-seed-1
+```
+
+Use a new `seed` for a fresh, unseen sample: tune on one seed and report on another, so the
+numbers aren't overfitted. Dry-run the harness locally on the inert fixtures with
+`python eval/run_eval.py --fixtures --out results`.
+
+Do not lay the fixtures out on disk on Windows. Defender quarantines the fake folder-open task
+as `Trojan:Script/MalTask.A`. That is a false positive on inert text, but it confirms the
+pattern is worth detecting. Keep fixtures in memory.
+
+## Not covered (by design or not yet)
+
+- **Payloads downloaded at runtime.** Only the code that fetches them is analysed.
+- **Committed binaries.** They are flagged for review, but their contents are not analysed.
+- **Logic that only misbehaves under specific conditions.** Date checks, server-side flags and
+  VM detection hide behaviour from any static check.
+- **Fetch and eval split across files.** The import graph is not yet used for data flow. These get
+  a review, not a block, when the eval sits in an auto-run file.
+- **Other languages.** Ruby, PHP, Go, Rust and Java code get only the language-agnostic checks.
+
+## Next steps
+
+1. Run the real-malware evaluation above and tune on what it misses. Add OpenSSF
+   `malicious-packages` and published Contagious Interview repos as further corpora.
+2. Cross-file data flow through the import graph (fixes known gap G01).
+3. Optional LLM explainer for flagged lines only. Strip comments first, treat a refusal as
+   suspicious, and never let it clear a rule hit.
+4. Optional one-command sandbox run with no credentials present.

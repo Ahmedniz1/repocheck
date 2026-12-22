@@ -1,0 +1,171 @@
+"""Scan engine: runs every analyzer, adjusts severity by context, decides the verdict."""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from dataclasses import dataclass, field
+
+from . import data, deps
+from .fetch import Repo
+from .model import BLOCK, RANK, REVIEW, SIGNAL, Finding, downgrade
+from .pyscan import analyze_python
+from .rules import WEAK_STRONGER, analyze_command, analyze_js, analyze_text, combine
+from .triggers import CODEISH, Inventory
+
+LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock", "Pipfile.lock",
+             "composer.lock", "Gemfile.lock", "bun.lockb", "uv.lock", "go.sum", "npm-shrinkwrap.json"}
+CONFIG_EXT = {".json", ".jsonc", ".json5", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".plist",
+              ".gradle", ".kts", ".csproj", ".vbproj", ".props", ".targets", ".sln", ".env"}
+TASTE_ONLY_IN_BUILD = {"OBFUSCATED"}  # expected in minified/vendored output
+# Legitimate in libraries and tools; only worth a review when the file runs on its own.
+CONTEXT_SENSITIVE = {"DOWNLOAD-RUN", "RC-WRITE", "CRED-NET"}
+
+
+@dataclass
+class Report:
+    target: str
+    verdict: str
+    findings: list[Finding]
+    signals: list[Finding]
+    auto_run: dict[str, dict[str, list[str]]]
+    notes: list[str] = field(default_factory=list)
+    stats: dict = field(default_factory=dict)
+
+
+def _kind(path: str, f, inv: Inventory) -> str | None:
+    name = posixpath.basename(path)
+    ext = posixpath.splitext(name)[1].lower()
+    if name in LOCKFILES or ext in (".map", ".lock"):
+        return None
+    if ext in data.JS_EXT:
+        return "js"
+    if ext in data.PY_EXT:
+        return "py"
+    if ext in data.SHELL_EXT:
+        return "shell"
+    if ext in data.OTHER_CODE_EXT:
+        return "code"
+    if name.startswith(".env") or ext in CONFIG_EXT or name in ("Makefile", "Dockerfile", "Procfile", "Gemfile"):
+        return "config"
+    if path in inv.contexts:
+        sample = (f.data or b"")[:4096]
+        if b"\x00" in sample:
+            return None
+        if ext == "" and (sample.startswith(b"#!") or "/.husky/" in "/" + path or name == ".envrc"):
+            return "shell"
+        if CODEISH.search(sample):
+            return "js"
+    return None
+
+
+def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
+    inv = Inventory(repo)
+    inv.build()
+    findings: list[Finding] = list(inv.findings)
+    notes: list[str] = list(repo.notes)
+    scanned = 0
+
+    for path, f in sorted(repo.files.items()):
+        if f.data is None:
+            notes.append(f"Skipped large file {path} ({f.size // 1024} KB)")
+            continue
+        kind = _kind(path, f, inv)
+        if kind is None:
+            continue
+        scanned += 1
+        text = f.text
+        ctx = inv.best(path)
+        traits: dict = {}
+        pos = None
+        content: list[Finding] = []
+        if kind == "js":
+            t, pos = analyze_js(text)
+            traits.update(t)
+        elif kind == "py":
+            t, fs = analyze_python(path, text)
+            traits.update(t)
+            content += fs
+        elif kind == "shell":
+            sctx = ctx if ctx in ("auto", "run") else "manual"
+            joined = re.sub(r"[`^]\r?\n|\\\r?\n", " ", text)  # line continuations
+            for i, line in enumerate(joined.splitlines(), 1):
+                if line.lstrip().startswith(("#", "REM ", "rem ", "::")):
+                    continue
+                fs, _ = analyze_command(line, path, i, sctx, "script")
+                content += fs
+        if kind in ("js", "py") and "proc_exec" in traits:
+            # command strings inside code that starts processes, e.g. subprocess.run("curl … | sh", shell=True)
+            sctx = ctx if ctx in ("auto", "run") else "manual"
+            for i, line in enumerate(text.splitlines(), 1):
+                if len(line) < 2000 and re.search(r"curl|wget|iwr|iex|invoke-|powershell|base64|/dev/tcp|reg |schtasks|mshta|certutil", line, re.I):
+                    fs, _ = analyze_command(line, path, i, sctx, "command string in code")
+                    content += fs
+        gt, labels = analyze_text(text, is_code=True, is_python=kind == "py")
+        for k, v in gt.items():
+            traits.setdefault(k, v)
+        combos = combine(path, traits, labels, pos)
+        if "_ast_ok" in traits:
+            combos = [c for c in combos if c.rule not in ("LOADER", "DECODE-EXEC", "ASSET-EXEC")]
+        in_build = bool(data.BUILD_OUTPUT_RE.search(path))
+        for c in combos:
+            if c.rule == "WEAK-SIGNALS":
+                weak = set(c.notes)
+                if any(o.severity in (BLOCK, REVIEW) for o in combos + content if o is not c):
+                    weak = set()  # already explained by a stronger finding
+                if in_build:
+                    weak -= {"long_line", "big_blob", "hex_escapes", "zero_width", "dyn_exec", "decode", "dyn_require"}
+                need = 2 if ctx in ("auto", "run") else 3
+                if len(weak) >= need and weak & WEAK_STRONGER:
+                    c.severity = REVIEW
+                    c.title = c.title.replace("Several weak warning signs", "Several warning signs together")
+                c.notes = []
+            if in_build and c.rule in TASTE_ONLY_IN_BUILD:
+                c.severity = SIGNAL
+            if in_build and c.rule == "BIDI-UNICODE":
+                c.severity = SIGNAL  # minified/vendored data tables (e.g. Unicode regex ranges)
+            if c.rule in CONTEXT_SENSITIVE and ctx not in ("auto", "run"):
+                c.severity = SIGNAL
+            content.append(c)
+        opaque = traits.get("dyn_exec_opaque") if kind == "py" else traits.get("dyn_exec")
+        if opaque and (ctx == "auto" or (ctx == "run" and data.FRAMEWORK_CONFIG_RE.search(path))) \
+                and not any(c.severity == BLOCK for c in content):
+            content.append(Finding("EXEC-IN-AUTORUN", REVIEW, path, opaque[0],
+                                   "A file that runs automatically executes dynamically built code; "
+                                   "check where that code comes from", opaque[1], "combo"))
+        for c in content:
+            if ctx and c.severity != SIGNAL:
+                reasons = inv.contexts[path][ctx][:2]
+                c.notes.append(f"this file runs {('automatically' if ctx == 'auto' else 'when you run the project') if ctx in ('auto', 'run') else 'if invoked'}: "
+                               + "; ".join(reasons))
+        findings += content
+
+    dlist = deps.collect(repo)
+    findings += deps.offline_findings(dlist)
+    if online and dlist:
+        fs, n = deps.online_findings(dlist)
+        findings += fs
+        notes += n
+    elif not online and dlist:
+        notes.append("Dependency popularity / known-malware lookups were skipped (offline mode)")
+
+    for f in findings:  # test/docs/example folders that nothing triggers are less likely to run
+        if f.severity != SIGNAL and not inv.best(f.path) and data.LOW_TRUST_DIR_RE.search(f.path):
+            f.severity = downgrade(f.severity)
+            f.notes.append("located in a test/docs/example folder that nothing runs automatically")
+
+    # de-duplicate (same rule, same place)
+    uniq: dict = {}
+    for f in findings:
+        k = f.key()
+        if k not in uniq or RANK[f.severity] > RANK[uniq[k].severity]:
+            uniq[k] = f
+    findings = sorted(uniq.values(), key=lambda f: (-RANK[f.severity], f.path, f.line))
+    shown = [f for f in findings if f.severity != SIGNAL]
+    signals = [f for f in findings if f.severity == SIGNAL]
+    verdict = "block" if any(f.severity == BLOCK for f in shown) else "review" if shown else "safe"
+    auto_run = {p: c for p, c in inv.contexts.items() if any(k in c for k in ("auto", "run"))}
+    if inv.binaries:
+        notes.append(f"{len(inv.binaries)} committed binary file(s) cannot be inspected statically")
+    return Report(target or repo.name, verdict, shown, signals, auto_run, notes,
+                  {"files": len(repo.files), "scanned": scanned, "dependencies": len(dlist)})

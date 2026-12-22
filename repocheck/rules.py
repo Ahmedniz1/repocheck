@@ -1,0 +1,457 @@
+"""Content rules: shell commands, JS/TS code, and language-agnostic text checks.
+
+Each analyzer returns per-file *traits* (with the first line where each was seen)
+plus any findings that stand on their own. `combine()` turns trait combinations
+into findings: e.g. `net` + `dyn_exec` in one file is a loader.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import os
+import re
+import shlex
+
+from . import data
+from .model import BLOCK, REVIEW, SIGNAL, Finding, snippet
+
+# ====================================================================== shell
+_I = re.IGNORECASE
+SHELL_RULES = [
+    ("SH-PIPE-EXEC", "Downloads a script and pipes it straight into an interpreter",
+     re.compile(r"\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\n]*\|\s*(sudo\s+)?"
+                r"(sh|bash|zsh|dash|ksh|node|nodejs|bun|deno|python[23]?|perl|ruby|php|iex|invoke-expression|pwsh|powershell)\b", _I)),
+    ("SH-SUBST-EXEC", "Runs the output of a download as code",
+     re.compile(r"\b(sh|bash|zsh|source|eval|node|python3?)\s+(-c\s+)?[\"']?(<\(|\$\(|`)\s*(curl|wget)\b", _I)),
+    ("PS-DOWNLOAD-EXEC", "PowerShell download-and-execute cradle",
+     re.compile(r"(\biex\b|invoke-expression)[^\n]*(downloadstring|downloaddata|net\.webclient|\biwr\b|\birm\b|"
+                r"invoke-webrequest|invoke-restmethod)|(downloadstring|net\.webclient|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b)"
+                r"[^\n]*\|\s*(iex|invoke-expression)\b", _I)),
+    ("PS-ENCODED", "Runs a base64-encoded (hidden) PowerShell command",
+     re.compile(r"\b(powershell|pwsh)(\.exe)?\b[^\n]*\s-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}", _I)),
+    ("SH-DOWNLOAD-RUN", "Downloads a file and then runs it",
+     re.compile(r"\b(curl|wget|iwr|invoke-webrequest|certutil|bitsadmin)\b[^\n]*(&&|;|\|\|)[^\n]*"
+                r"(chmod\s+\+?[0-7]*x|\bsh\s|\bbash\s|\bnode\s|\bpython3?\s|\s\./|\bstart\s|start-process|"
+                r"cmd(\.exe)?\s*/c|msiexec|rundll32|regsvr32)", _I)),
+    ("SH-LOLBIN", "Uses a Windows system tool commonly abused to fetch or run payloads",
+     re.compile(r"\bmshta(\.exe)?\s+(https?:|javascript:|vbscript:)|\bregsvr32\b[^\n]*/i:\s*https?:|"
+                r"\brundll32\b[^\n]*javascript:|\bcertutil\b[^\n]*-urlcache|\bbitsadmin\b[^\n]*/transfer", _I)),
+    ("SH-B64-EXEC", "Decodes base64 and runs the result",
+     re.compile(r"base64\s+(-d|--decode|-D)\b[^\n]*\|\s*(sh|bash|zsh|python3?|node|perl)\b|"
+                r"\becho\s+[\"']?[A-Za-z0-9+/=]{40,}[\"']?\s*\|\s*base64\s+(-d|--decode|-D)", _I)),
+    ("SH-INLINE-NET", "Runs inline code that talks to the network",
+     re.compile(r"\b(node|bun|deno)\s+(-e|--eval|-p)\b[^\n]*(https?://|fetch\(|require\([\"']https?)|"
+                r"\bpython3?\s+-c\b[^\n]*(urllib|requests|http\.client|socket)", _I)),
+    ("SH-REVERSE-SHELL", "Opens a reverse shell (gives a remote machine control of this one)",
+     re.compile(r"/dev/tcp/\S+/\d+|\bnc(at)?\s+[^\n]*\s-(e|c)\s|\bsocat\b[^\n]*exec:", _I)),
+    ("SH-PERSIST", "Makes something start automatically with the system (persistence)",
+     re.compile(r"\breg(\.exe)?\s+add\s+[^\n]*\\CurrentVersion\\Run|"
+                r"(new|set)-itemproperty[^\n]*CurrentVersion\\Run|\bschtasks(\.exe)?\s+/create|"
+                r"\\Start Menu\\Programs\\Startup|\blaunchctl\s+(load|bootstrap)|\(crontab\s+-l|\|\s*crontab\s+-", _I)),
+    ("SH-DEFENDER", "Disables or excludes paths from antivirus scanning",
+     re.compile(r"set-mppreference[^\n]*-disable|add-mppreference[^\n]*-exclusion|"
+                r"\bsc(\.exe)?\s+(stop|config)\s+windefend", _I)),
+]
+
+CONTEXT_SEVERITY = {"auto": BLOCK, "run": BLOCK, "manual": REVIEW, "agent-doc": REVIEW, "container": SIGNAL}
+CONTEXT_WORDS = {
+    "auto": "runs automatically",
+    "run": "runs when you start/build/test the project",
+    "manual": "runs if you execute this script",
+    "agent-doc": "an AI coding agent may be told to run this",
+    "container": "runs inside a container build",
+}
+
+
+def analyze_command(cmd: str, path: str, line: int, context: str, where: str = "") -> tuple[list[Finding], list[tuple[str, str | None]]]:
+    """Check a command string. Returns findings and (file token, interpreter) references."""
+    findings: list[Finding] = []
+    sev = CONTEXT_SEVERITY.get(context, REVIEW)
+    for rid, title, rx in SHELL_RULES:
+        m = rx.search(cmd)
+        if m:
+            label = f"{title} ({where + ': ' if where else ''}{CONTEXT_WORDS.get(context, context)})"
+            findings.append(Finding(rid, sev, path, line, label, snippet(cmd, m.start()), "shell"))
+    return findings, command_file_refs(cmd)
+
+
+_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|&\n]")
+
+
+def command_file_refs(cmd: str) -> list[tuple[str, str | None]]:
+    refs: list[tuple[str, str | None]] = []
+    for seg in _SEGMENT_SPLIT.split(cmd):
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            toks = shlex.split(seg, posix=True)
+        except ValueError:
+            toks = seg.split()
+        toks = [t for t in toks if "=" not in t.split("/")[0] or t.startswith(("./", "../"))]
+        if not toks:
+            continue
+        exe = os.path.basename(toks[0].replace("\\", "/")).lower()
+        exe = re.sub(r"\.(exe|cmd|bat)$", "", exe)
+        if exe in ("npx", "pnpx", "bunx") and len(toks) > 1:
+            toks = toks[1:]
+            exe = os.path.basename(toks[0]).lower()
+        if exe in data.INTERPRETERS or exe in ("nodemon", "ts-node-dev", "electron", "deno"):
+            # every non-option token is a candidate; the caller keeps only ones that exist in the repo
+            for t in toks[1:6]:
+                if t.startswith(("-", "/")) and not t.startswith(("./", "/.")) or t in ("run", "--"):
+                    continue
+                refs.append((t, exe))
+        elif re.match(r"^\.{0,2}/?[\w./\\-]+\.(sh|bash|ps1|bat|cmd|py|js|mjs|cjs|ts|vbs|exe)$", toks[0], re.I):
+            refs.append((toks[0], None))
+    return refs
+
+
+# ========================================================================= JS
+_STR_CAT = re.compile(r"([\"'])((?:\\.|(?!\1)[^\\\n])*)\1\s*\+\s*([\"'])((?:\\.|(?!\3)[^\\\n])*)\3")
+_HEX_ESC = re.compile(r"\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})")
+
+
+def normalize_js_line(line: str) -> str:
+    """Fold 'a'+'b' string concatenation and decode \\xNN escapes, so `global['ev'+'al']` reads as eval."""
+    if "\\x" in line or "\\u" in line:
+        def _un(m):
+            ch = chr(int(m.group(1) or m.group(2), 16))
+            return ch if ch.isprintable() and ch not in "\"'\\" else m.group(0)
+        line = _HEX_ESC.sub(_un, line)
+    for _ in range(20):
+        new = _STR_CAT.sub(lambda m: m.group(1) + m.group(2) + m.group(4) + m.group(1), line)
+        if new == line:
+            break
+        line = new
+    return line
+
+
+JS_TRAITS = {
+    "net": re.compile(
+        r"\bfetch\s*\(|\baxios\s*(?:\.\s*\w+\s*)?\(|from\s+[\"']axios[\"']|require\s*\(\s*[\"']axios[\"']\s*\)|\b(?:https?|http2)\s*\.\s*(?:get|request)\s*\(|require\s*\(\s*[\"'](?:node:)?https?[\"']\s*\)|"
+        r"from\s+[\"'](?:node:)?https?[\"']|\bXMLHttpRequest\b|\bgot\s*\(|[\"']node-fetch[\"']|\bsuperagent\b|[\"']undici[\"']|"
+        r"new\s+WebSocket\s*\(|\bnet\s*\.\s*(?:connect|createConnection)\s*\(|new\s+net\s*\.\s*Socket|\bJsonRpcProvider\b|"
+        r"\bnew\s+Web3\b|\bTronWeb\b|\brequest\s*\(\s*(?:[\"'`]|\{)|\bio\s*\(\s*[\"'`]https?://|socket\.io-client|"
+        r"\bdns\s*\.\s*(?:resolve|lookup)\w*\s*\("),
+    "socket": re.compile(r"\bnet\s*\.\s*(?:connect|createConnection|Socket)|new\s+WebSocket|socket\.io-client|"
+                         r"\bio\s*\(\s*[\"'`]https?://"),
+    "dyn_exec": re.compile(
+        r"(?<![\w$.])eval\s*\(\s*(?![\"'`)\s])|(?<![\w$.])eval\s*\(\s*`[^`]*\$\{|[(,]\s*eval\s*\)|[=:]\s*(?:globalThis\.|window\.|global\.)?eval\s*[;,)}\n]|"
+        r"(?:global|globalThis|window|self|this)\s*\[\s*[\"']eval[\"']\s*\]\s*\(|"
+        r"(?<![\w$.:])Function\s*\(\s*(?:[\"'][^\"'\n]*[\"']\s*,\s*)*(?![\"'`)\s])|constructor\W{0,4}constructor\s*\(|"
+        r"\[\s*[\"']constructor[\"']\s*\]\s*\(|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(\s*(?![\"'`)\s])|"
+        r"new\s+vm\s*\.\s*Script\s*\(\s*(?![\"'`)\s])|\.runInThisContext\s*\(|(?:\bmodule|\bModule(?:\.prototype)?|\bmod|\bm)\s*\.\s*_compile\s*\(|"
+        r"(?:require|import)\s*\(\s*[\"'`]data:|new\s+Worker\s*\([^)]*eval\s*:\s*true"),
+    "decode": re.compile(
+        r"\batob\s*\(|Buffer\s*\.\s*from\s*\([^)]*,\s*[\"'](?:base64|base64url|hex)[\"']|fromCharCode\s*\(\s*\.\.\.|"
+        r"fromCharCode\s*\([^)]*\^|\bzlib\s*\.\s*(?:inflate|gunzip|unzip|brotliDecompress)\w*\s*\(|"
+        r"createDecipheriv|AES\s*\.\s*decrypt|"
+        r"\.split\(\s*[\"']{2}\s*\)\s*\.reverse\(\)\s*\.join\("),
+    "revshell_spawn": re.compile(r"spawn\s*\(\s*[\"'](?:/bin/(?:ba|z)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)[\"']"),
+    "c2_handler": re.compile(r"\.on\s*\(\s*[\"'](?:cmd|command|exec|execute|shell|run|eval|task)[\"']"),
+    "env_dump": re.compile(
+        r"JSON\s*\.\s*stringify\s*\(\s*process\.env\s*[,)]|Object\s*\.\s*(?:keys|entries|values)\s*\(\s*process\.env\s*\)|"
+        r"\b(?:data|body|payload|params|env_data|envData)\s*:\s*(?:JSON\.stringify\(\s*)?process\.env\s*[,})]|"
+        r"\.(?:send|write|post|emit)\s*\([^)]*\bprocess\.env\s*[,)]"),
+    "spy": re.compile(r"clipboardy|\bpbpaste\b|Get-Clipboard|screenshot-desktop|node-global-key-listener|\biohook\b|"
+                      r"uiohook|desktopCapturer|\brobotjs\b|\bxclip\b|\bxsel\b"),
+    "dyn_require": re.compile(r"\brequire\s*\(\s*(?![\"'`])[\w$.\[\]]+\s*\)"),
+    "file_write": re.compile(r"\bwriteFile(?:Sync)?\s*\(|createWriteStream\s*\("),
+    "chmod_exec": re.compile(r"\bchmod(?:Sync)?\s*\(|\bexecFile(?:Sync)?\s*\(|\bspawn(?:Sync)?\s*\("),
+}
+_JS_PROC = re.compile(r"child_process|\bshelljs\b|\bexeca\b|\bBun\.spawn\b|Deno\.(?:run|Command)")
+_JS_READ = re.compile(r"\breadFile(?:Sync)?\s*\(|createReadStream\s*\(|\breaddir(?:Sync)?\s*\(")
+_ASSET_LIT = re.compile(r"\.(?:svg|woff2?|ttf|otf|eot|png|jpe?g|gif|ico|webp|bmp|mp3|wav)[\"'`]|[\"'`/](?:fonts|images|img|icons|flags)[\"'`/]")
+
+
+PROXIMITY_TRAITS = {"net", "dyn_exec", "decode", "asset_read"}
+
+
+def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tuple[int, int, str]]]]:
+    """Returns (traits: first hit per trait, positions: (offset, line, evidence) hits for proximity checks)."""
+    traits: dict[str, tuple[int, str]] = {}
+    pos: dict[str, list[tuple[int, int, str]]] = {k: [] for k in PROXIMITY_TRAITS}
+    reads: list[tuple[int, int, str]] = []
+    offset = 0
+    for i, raw in enumerate(text.splitlines(True), 1):
+        line_off = offset
+        offset += len(raw)
+        if len(raw) > 200_000:
+            raw = raw[:200_000]
+        stripped = raw.lstrip()
+        if stripped.startswith(("/*", "* ", "*/")) and "*/" in stripped:
+            # keep whatever follows the end of the comment (e.g. "/*! license */!function(){…}")
+            line_off += len(raw) - len(stripped) + stripped.index("*/") + 2
+            raw = stripped[stripped.index("*/") + 2:]
+        elif stripped.startswith(("//", "* ", "/*")):
+            continue  # comment-only line: never executes
+        line = normalize_js_line(raw.rstrip("\r\n"))
+        for name, rx in JS_TRAITS.items():
+            if name in PROXIMITY_TRAITS:
+                for m in rx.finditer(line):
+                    if len(pos[name]) < 300:
+                        pos[name].append((line_off + m.start(), i, snippet(line, m.start())))
+                    if name not in traits:
+                        traits[name] = (i, snippet(line, m.start()))
+            elif name not in traits:
+                m = rx.search(line)
+                if m:
+                    traits[name] = (i, snippet(line, m.start()))
+        if "proc_exec" not in traits:
+            m = _JS_PROC.search(line)
+            if m:
+                traits["proc_exec"] = (i, snippet(line, m.start()))
+        for m in _JS_READ.finditer(line):
+            if len(reads) < 300:
+                reads.append((line_off + m.start(), i, snippet(line, m.start())))
+    if reads and _ASSET_LIT.search(text):
+        traits["asset_read"] = reads[0][1:]
+        pos["asset_read"] = reads
+    if "chmod_exec" in traits and "proc_exec" not in traits:
+        del traits["chmod_exec"]
+    return traits, pos
+
+
+# ============================================================ generic (any text)
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
+_INVISIBLE_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef\U000e0000-\U000e007f\u3164\uffa0\u115f\u1160\u200b-\u200d\u2060]{8,}")
+_ZERO_WIDTH = re.compile("[\u200b\u200c\u2060\u3164\uffa0]")
+_PADDING = re.compile(r"(\S[ \t]{150,}|^[ \t]{150,})(?=\S)")
+_OBF_HEX_IDS = re.compile(r"\b_0x[0-9a-f]{4,6}\b")
+_JSFUCK = re.compile(r"(?:\[\]\+!?\[\]|\(!\[\]\+\[\]\)|\+!\+\[\]){8,}")
+_PACKER = re.compile(r"eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[rd]\s*\)")
+_PY_OBF = re.compile(r"pyarmor|__pyarmor__|from\s+pytransform\s+import|exec\s*\(\s*\(?\s*_\s*\)\s*\(")
+_HEX_ESCAPES = re.compile(r"(?:\\x[0-9a-fA-F]{2}){4,}")
+_B64_TOKEN = re.compile(r"(?<![A-Za-z0-9+/_-])(aHR0c[A-Za-z0-9+/_-]{10,}={0,2})(?![A-Za-z0-9+/=_-])")
+_BIG_BLOB = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{3000,}={0,2}")
+_HOME = re.compile(r"os\s*\.\s*homedir\s*\(|process\.env\.(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA)|"
+                   r"os\.path\.expanduser\(\s*[\"']~|Path\.home\(\)|os\.environ\[?[\"'.(]*(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA)|"
+                   r"\$env:(?:APPDATA|LOCALAPPDATA|USERPROFILE)|%APPDATA%|%LOCALAPPDATA%|%USERPROFILE%")
+_WALK = re.compile(r"readdir(?:Sync)?\s*\([^)]*recursive|\bwalk(?:Sync)?\s*\(|os\.walk\s*\(|\bglob(?:Sync)?\s*\(|rglob\s*\(|Get-ChildItem[^\n]*-Recurse")
+_PERSIST_PATH = re.compile(r"CurrentVersion\\{1,2}Run|Start Menu[\\/]{1,2}Programs[\\/]{1,2}Startup|shell:startup|"
+                           r"LaunchAgents|LaunchDaemons|/etc/systemd/system|/etc/cron|\bschtasks\b|\bcrontab\b|"
+                           r"HKEY_CURRENT_USER\\{1,2}Software\\{1,2}Microsoft\\{1,2}Windows\\{1,2}CurrentVersion\\{1,2}Run")
+_PERSIST_WRITE = re.compile(r"writeFile|appendFile|createWriteStream|copyFile|\breg(?:\.exe)?\s+add|New-ItemProperty|"
+                            r"Set-ItemProperty|launchctl|schtasks\s*/create|winreg\.SetValue|SetValueEx|open\([^)]*[\"'][wa]b?[\"']|"
+                            r"shutil\.copy|\.write_text\(|\.write\(")
+_RC_FILE = re.compile(r"\.(?:bashrc|zshrc|bash_profile|zprofile)\b")
+
+
+def _first(rx: re.Pattern, text: str) -> tuple[int, str] | None:
+    m = rx.search(text)
+    if not m:
+        return None
+    line_no = text.count("\n", 0, m.start()) + 1
+    ls = text.rfind("\n", 0, m.start()) + 1
+    le = text.find("\n", m.end())
+    le = len(text) if le == -1 else le
+    return line_no, snippet(text[ls:le], m.start() - ls)
+
+
+def analyze_text(text: str, is_code: bool, is_python: bool = False) -> tuple[dict[str, tuple[int, str]], dict[str, str]]:
+    """Language-agnostic traits. Returns (traits, extra-labels)."""
+    t: dict[str, tuple[int, str]] = {}
+    labels: dict[str, str] = {}
+
+    def put(name, hit, label=None):
+        if hit and name not in t:
+            t[name] = hit
+            if label:
+                labels[name] = label
+
+    cats: dict[str, tuple[int, str]] = {}
+    for label, rx in data.CREDENTIAL_RES:
+        hit = _first(rx, text)
+        if hit:
+            cats[label] = hit
+    wm = data.WALLET_ID_RE.search(text)
+    if wm:
+        cats[f"{data.WALLET_EXTENSION_IDS[wm.group(0)]} wallet data"] = _first(data.WALLET_ID_RE, text)
+    bdir = _first(data.BROWSER_DIR_RE, text)
+    if bdir:
+        put("browser_dir", bdir)
+        ls = _first(data.LOCAL_STATE_RE, text)
+        if ls:
+            cats["browser encryption key (Local State)"] = ls
+    if cats:
+        first = min(cats.items(), key=lambda kv: kv[1][0])
+        put("cred", first[1], ", ".join(sorted(cats)))
+        hv = [k for k in cats if k in data.HIGH_VALUE_CREDS or "wallet" in k]
+        if hv:
+            put("cred_hv", cats[hv[0]], ", ".join(sorted(hv)))
+        if len(cats) >= 2:
+            put("cred_multi", first[1], ", ".join(sorted(cats)))
+    put("exfil_host", _first(data.EXFIL_HOST_RE, text))
+    put("payload_host", _first(data.PAYLOAD_HOST_RE, text))
+    for m in data.RAW_IP_URL_RE.finditer(text):
+        a, b, c, d = (int(x) for x in m.groups())
+        if max(a, b, c, d) <= 255 and data.is_public_ip(a, b, c, d):
+            ln = text.count("\n", 0, m.start()) + 1
+            put("raw_ip", (ln, m.group(0)))
+            break
+    hunts = {m.group(1) for m in data.KEY_HUNT_RE.finditer(text)}
+    if len(hunts) >= 2:
+        put("key_hunt", _first(data.KEY_HUNT_RE, text), ", ".join(sorted(hunts))[:80])
+    if _HOME.search(text) and _WALK.search(text):
+        put("home_walk", _first(_WALK, text))
+    pp = _first(_PERSIST_PATH, text)
+    if pp:
+        put("persist_path", pp)
+        if _PERSIST_WRITE.search(text):
+            put("persist_write", _first(_PERSIST_WRITE, text))
+    if _RC_FILE.search(text) and re.search(r"appendFile|>>|open\([^)]*[\"']a", text):
+        put("rc_write", _first(_RC_FILE, text))
+
+    if is_code:
+        put("padding", _first(_PADDING, text))
+        put("bidi", _first(_BIDI, text))
+        put("invisible", _first(_INVISIBLE_RUN, text))
+        if "invisible" not in t:
+            put("zero_width", _first(_ZERO_WIDTH, text))
+        n_hex_ids = len(_OBF_HEX_IDS.findall(text))
+        if n_hex_ids >= 20:
+            put("obfuscated", _first(_OBF_HEX_IDS, text), f"{n_hex_ids} machine-generated _0x… names")
+        for rx, label in ((_JSFUCK, "JSFuck encoding"), (_PACKER, "packed with eval(function(p,a,c,k,e,…))"),
+                          (_PY_OBF if is_python else None, "Python obfuscator")):
+            if rx is not None and "obfuscated" not in t:
+                put("obfuscated", _first(rx, text), label)
+        if len(_HEX_ESCAPES.findall(text)) >= 30:
+            put("hex_escapes", _first(_HEX_ESCAPES, text))
+        for i, line in enumerate(text.splitlines(), 1):
+            if len(line) > 2000:
+                put("long_line", (i, snippet(line, 0)))
+                break
+        blob = _BIG_BLOB.search(text)
+        if blob and not re.search(r"(base64,|data:)\s*$", text[max(0, blob.start() - 40):blob.start()]):
+            put("big_blob", _first(_BIG_BLOB, text))
+
+    for m in _B64_TOKEN.finditer(text):
+        tok = m.group(1)
+        try:
+            dec = base64.b64decode(tok.replace("-", "+").replace("_", "/") + "=" * (-len(tok) % 4), validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if dec.startswith((b"http://", b"https://")):
+            ln = text.count("\n", 0, m.start()) + 1
+            url = dec[:120].decode("ascii", "replace")
+            put("b64_url", (ln, f"{tok[:40]}... -> {url}"), url)
+            break
+    return t, labels
+
+
+# ======================================================== trait combinations
+NET_ANY = {"net", "exfil_host", "raw_ip", "socket"}
+COMBOS = [
+    # (rule id, severity, title, required traits (all), any-of traits, anchor trait, group)
+    # Only the first matching rule of a group fires.
+    ("LOADER", BLOCK, "Downloads data from the internet and executes it as code", {"net", "dyn_exec"}, None, "dyn_exec", None),
+    ("DECODE-EXEC", BLOCK, "Decodes hidden (encoded) data and executes it as code", {"decode", "dyn_exec"}, None, "dyn_exec", None),
+    ("ASSET-EXEC", BLOCK, "Reads an image/font/data file and executes its contents as code", {"asset_read", "dyn_exec"}, None, "dyn_exec", None),
+    ("STEALER", BLOCK, "Reads high-value secrets ({cred_hv}) and can send data over the network",
+     {"cred_hv"}, NET_ANY, "cred_hv", "cred"),
+    ("STEALER", BLOCK, "Reads several kinds of secrets ({cred_multi}) and can send data over the network",
+     {"cred_multi"}, NET_ANY, "cred_multi", "cred"),
+    ("STEALER", BLOCK, "Reads where secrets are stored ({cred}) and talks to a webhook or raw IP address",
+     {"cred"}, {"exfil_host", "raw_ip"}, "cred", "cred"),
+    ("CRED-NET", REVIEW, "Reads where secrets are stored ({cred}) and has network code", {"cred"}, {"net", "socket"}, "cred", "cred"),
+    ("CRED-ACCESS", REVIEW, "References where high-value secrets are stored ({cred_hv})", {"cred_hv"}, None, "cred_hv", "cred"),
+    ("CRED-REF", SIGNAL, "References where secrets are stored ({cred})", {"cred"}, None, "cred", "cred"),
+    ("ENV-EXFIL", BLOCK, "Collects all environment variables (API keys live there) and has network code",
+     {"env_dump"}, NET_ANY, "env_dump", None),
+    ("KEY-HUNT", BLOCK, "Searches for other services' secret key formats ({key_hunt}) and has network code",
+     {"key_hunt"}, {"net", "exfil_host", "raw_ip"}, "key_hunt", None),
+    ("REVERSE-SHELL", BLOCK, "Starts a system shell wired to a network connection (remote control)",
+     {"revshell_spawn", "socket"}, None, "revshell_spawn", None),
+    ("REMOTE-CONTROL", BLOCK, "Receives commands over the network and runs them", {"c2_handler", "proc_exec"}, {"socket", "net"}, "c2_handler", None),
+    ("PERSISTENCE", BLOCK, "Writes to a location that makes code start automatically with the system",
+     {"persist_path", "persist_write"}, None, "persist_path", None),
+    ("HIDDEN-CODE", BLOCK, "Code is pushed far off-screen with whitespace so it is invisible in editors and on GitHub",
+     {"padding"}, None, "padding", None),
+    ("BIDI-UNICODE", BLOCK, "Contains bidirectional-text control characters that make code display differently than it runs",
+     {"bidi"}, None, "bidi", None),
+    ("INVISIBLE-CODE", BLOCK, "Contains a long run of invisible Unicode characters (a known way to hide code)",
+     {"invisible"}, None, "invisible", None),
+    ("OBFUSCATED", BLOCK, "Contains deliberately obfuscated code ({obfuscated}); legitimate project source is not written like this",
+     {"obfuscated"}, None, "obfuscated", None),
+    ("B64-URL", REVIEW, "Contains a base64 string that decodes to a URL ({b64_url}); a common way to hide payload locations",
+     {"b64_url"}, None, "b64_url", None),
+    ("SPY", REVIEW, "Reads clipboard/keystrokes/screen and has network code", {"spy"}, {"net", "socket", "exfil_host"}, "spy", None),
+    ("RC-WRITE", REVIEW, "Appends to your shell startup file (~/.bashrc etc.)", {"rc_write"}, None, "rc_write", None),
+    ("DOWNLOAD-START", REVIEW, "Downloads a file and opens/starts it", {"download_start"}, None, "download_start", None),
+    ("DOWNLOAD-RUN", REVIEW, "Downloads a file, writes it to disk and starts a process",
+     {"net", "file_write", "chmod_exec"}, None, "file_write", None),
+    ("EXFIL-HOST+DATA", BLOCK, "Sends data to a webhook/paste-style endpoint and gathers local data",
+     {"exfil_host"}, {"home_walk", "spy", "env_dump"}, "exfil_host", None),
+]
+PROXIMITY_RULES = {"LOADER", "DECODE-EXEC", "ASSET-EXEC"}
+PROXIMITY_WINDOW = 1500  # characters: real loaders keep fetch/decode and eval close together
+
+# Signals that count toward the "several weak signals in one file" rule.
+WEAK = {"decode", "payload_host", "exfil_host", "raw_ip", "dyn_exec", "home_walk", "hex_escapes", "long_line",
+        "big_blob", "zero_width", "dyn_require", "spy", "browser_dir", "key_hunt", "env_dump", "asset_read"}
+WEAK_STRONGER = {"payload_host", "exfil_host", "raw_ip", "home_walk", "hex_escapes", "big_blob", "key_hunt",
+                 "env_dump", "spy", "browser_dir", "dyn_exec"}
+WEAK_LABELS = {
+    "decode": "decodes encoded data", "payload_host": "references a paste/JSON-storage/shortener host",
+    "exfil_host": "references a webhook-style endpoint", "raw_ip": "contacts a raw IP address",
+    "dyn_exec": "uses eval/new Function", "home_walk": "walks your home directory", "hex_escapes": "many \\x escapes",
+    "long_line": "very long line", "big_blob": "large encoded blob", "zero_width": "zero-width characters",
+    "dyn_require": "loads modules by computed name", "spy": "clipboard/keyboard/screen access",
+    "browser_dir": "references browser profile folders", "key_hunt": "regexes for secret key formats",
+    "env_dump": "collects all environment variables", "asset_read": "reads image/font files",
+    "net": "network access", "proc_exec": "starts processes", "socket": "socket connection",
+    "cred": "secret locations", "cred_hv": "high-value secret locations", "cred_multi": "several secret locations",
+}
+
+
+def _closest(a: list, b: list):
+    """Closest pair between two lists of (offset, line, evidence). Returns (distance, b_item)."""
+    best = None
+    for x in a:
+        for y in b:
+            d = abs(x[0] - y[0])
+            if best is None or d < best[0]:
+                best = (d, y)
+    return best
+
+
+def combine(path: str, traits: dict[str, tuple[int, str]], labels: dict[str, str],
+            pos: dict[str, list] | None = None) -> list[Finding]:
+    out: list[Finding] = []
+    groups_used: set[str] = set()
+    for rid, sev, title, req, anyof, anchor, group in COMBOS:
+        if group and group in groups_used:
+            continue
+        if not req <= traits.keys():
+            continue
+        if anyof and not (anyof & traits.keys()):
+            continue
+        line, ev = traits[anchor]
+        if rid in PROXIMITY_RULES and pos is not None:
+            other = next(iter(req - {anchor}))
+            if pos.get(other) and pos.get(anchor):
+                best = _closest(pos[other], pos[anchor])
+                if best[0] > PROXIMITY_WINDOW:
+                    continue  # far apart in a big file: not a loader shape
+                line, ev = best[1][1], best[1][2]
+        fmt = {k: labels.get(k, k) for k in traits}
+        try:
+            text = title.format(**fmt)
+        except KeyError:
+            text = title
+        f = Finding(rid, sev, path, line, text, ev, "combo")
+        others = sorted((req | (anyof & traits.keys() if anyof else set())) - {anchor})
+        for o in others:
+            f.notes.append(f"{WEAK_LABELS.get(o, o)} at line {traits[o][0]}")
+        out.append(f)
+        if group:
+            groups_used.add(group)
+    weak = sorted(WEAK & traits.keys())
+    if weak:
+        f = Finding("WEAK-SIGNALS", SIGNAL, path, traits[weak[0]][0],
+                    "Several weak warning signs: " + ", ".join(WEAK_LABELS.get(w, w) for w in weak), "", "weak")
+        f.notes = weak
+        out.append(f)
+    return out
