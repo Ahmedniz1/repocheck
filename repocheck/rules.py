@@ -54,6 +54,12 @@ SHELL_RULES = [
                 r"\bsc(\.exe)?\s+(stop|config)\s+windefend", _I)),
 ]
 
+# One-line install-time recon (dependency confusion): send who/where you are to the attacker's server.
+_SH_NET_TOOL = re.compile(r"\b(?:curl|wget|nslookup|ping|dig|host|nc|ncat|iwr|irm|invoke-webrequest|invoke-restmethod|resolve-dnsname)\b", _I)
+_SH_ID_SUBST = re.compile(r"\$\(\s*(?:whoami|hostname|id|uname|pwd)\b|`\s*(?:whoami|hostname|id|uname|pwd)\b|"
+                          r"\$\{?(?:USER|USERNAME|HOSTNAME|LOGNAME)\b|%(?:USERNAME|COMPUTERNAME|USERDOMAIN)%|"
+                          r"\$env:(?:USERNAME|COMPUTERNAME)|/etc/(?:passwd|shadow|hosts)\b", _I)
+
 CONTEXT_SEVERITY = {"auto": BLOCK, "run": BLOCK, "manual": REVIEW, "agent-doc": REVIEW, "container": SIGNAL}
 CONTEXT_WORDS = {
     "auto": "runs automatically",
@@ -77,6 +83,17 @@ def analyze_command(cmd: str, path: str, line: int, context: str, where: str = "
                 f.severity = SIGNAL  # official installer (rustup, uv, nvm…), not attacker infrastructure
                 f.notes.append("downloads from a well-known official installer")
             findings.append(f)
+    if context in ("auto", "run") and _SH_NET_TOOL.search(cmd):
+        idm = _SH_ID_SUBST.search(cmd)
+        hostm = data.EXFIL_HOST_RE.search(cmd)
+        if idm:
+            findings.append(Finding("SH-RECON-EXFIL", BLOCK, path, line,
+                                    f"Sends your username/hostname/system files to a server ({where + ': ' if where else ''}"
+                                    f"{CONTEXT_WORDS[context]})", snippet(cmd, idm.start()), "shell"))
+        elif hostm:
+            findings.append(Finding("SH-EXFIL-HOST", REVIEW, path, line,
+                                    f"Contacts a webhook/out-of-band data-catching endpoint ({hostm.group(0).strip('./')}; "
+                                    f"{where + ': ' if where else ''}{CONTEXT_WORDS[context]})", snippet(cmd, hostm.start()), "shell"))
     return findings, command_file_refs(cmd)
 
 
