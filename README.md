@@ -156,9 +156,11 @@ popular legitimate packages:
 Caveats:
 - The legitimate set is the same 349 packages the false alarms were tuned on, so 4.0% is
   optimistic. A fresh legitimate set is needed for an unbiased number.
-- These are registry packages, not "clone and run" repos. Most misses are tiny packages whose
-  install script only sends hostname/username to a server (reconnaissance), which repocheck
-  deliberately doesn't flag as theft.
+- These are registry packages, not "clone and run" repos.
+- What the misses look like (fresh sample, 252 missed): about 145 show nothing the rules
+  recognise beyond a long line. About 60 reference a webhook/out-of-band endpoint (the
+  shape of install-time reconnaissance), and 25 contact a raw IP. Those last two groups are
+  the next rules to add.
 
 ## Not covered (by design or not yet)
 
