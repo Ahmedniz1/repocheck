@@ -55,6 +55,18 @@ VOCAB = {
     "py:import_time": r"^(?:import|from)\s",
 }
 _VOCAB = {k: re.compile(v, re.M) for k, v in VOCAB.items()}
+# Extra vocabulary for one-line install-hook commands in package.json.
+HOOK_VOCAB = {
+    "sh:id_subst": r"\$\((?:whoami|hostname|id|pwd|uname)|`(?:whoami|hostname|id|pwd|uname)|\$\{?(?:USER|HOSTNAME|HOME|PWD)\b|%(?:USERNAME|COMPUTERNAME|USERDOMAIN)%",
+    "sh:nslookup_ping": r"\bnslookup\b|\bping\b|\bdig\b|\bhost\s",
+    "sh:node_inline": r"\bnode\s+-(?:e|p)\b|\bnode\s+--eval",
+    "sh:py_inline": r"\bpython3?\s+-c\b",
+    "sh:node_file": r"\bnode\s+[\w./-]+\.(?:c|m)?js",
+    "sh:pipe_sh": r"\|\s*(?:ba|z)?sh\b",
+    "sh:npm_lifecycle_only": r"^\s*(?:npm run|tsc|node-gyp|husky|prebuild-install|node-pre-gyp)",
+}
+_HOOK_VOCAB = {k: re.compile(v) for k, v in {**VOCAB, **HOOK_VOCAB}.items()}
+HOOK_NAMES = ("preinstall", "install", "postinstall", "prepare", "preuninstall", "prepublish")
 
 
 def features(repo, rep) -> dict:
@@ -69,12 +81,24 @@ def features(repo, rep) -> dict:
         if feats:
             files.append({"path": path[-80:], "ctx": ctx.get(path, []), "kb": f.size // 1024, "f": feats})
     files.sort(key=lambda x: (not x["ctx"], -len(x["f"])))
-    hooks = []
-    pj = repo.files.get("package.json")
+    hooks, hook_f = [], set()
+    pjs = sorted((p for p in repo.files if posixpath.basename(p) == "package.json"), key=lambda p: (p.count("/"), p))
+    pj = repo.files.get(pjs[0]) if pjs else None
     if pj and pj.data:
         try:
             scripts = (json.loads(pj.text).get("scripts") or {})
-            hooks = sorted(k for k in scripts if k in ("preinstall", "install", "postinstall", "prepare", "preuninstall"))
+            hooks = sorted(k for k in scripts if k in HOOK_NAMES)
+            for k in hooks:
+                hook_f |= {name for name, rx in _HOOK_VOCAB.items() if rx.search(str(scripts[k]))}
         except Exception:
             hooks = ["<unparseable package.json>"]
-    return {"hooks": hooks, "has_setup_py": "setup.py" in repo.files, "n_code": len(files), "files": files[:25]}
+    layout = {}
+    if not files:  # no code files: what IS in the package (extensions / well-known names only)
+        for p in repo.files:
+            b = posixpath.basename(p)
+            ext = posixpath.splitext(b)[1].lower()
+            key = b if b in ("package.json", "README.md", "readme.md", "LICENSE", "setup.py", "setup.cfg",
+                             "pyproject.toml", "PKG-INFO") else (ext or "<no ext>")
+            layout[key] = layout.get(key, 0) + 1
+    return {"hooks": hooks, "hook_f": sorted(hook_f), "has_setup_py": any(posixpath.basename(p) == "setup.py" for p in repo.files),
+            "n_code": len(files), "layout": layout, "files": files[:25]}

@@ -15,6 +15,11 @@ on:
       seed:
         description: "Random seed for sample selection"
         default: "1"
+      benign_set:
+        description: "Legitimate packages: popular (tuning set) or holdout (never tuned on)"
+        type: choice
+        options: [popular, holdout]
+        default: popular
       features:
         description: "Add code-free feature report (API names only) for diagnosis"
         type: boolean
@@ -30,6 +35,7 @@ jobs:
     env:
       PER_BUCKET: ${{ inputs.per_bucket }}
       SEED: ${{ inputs.seed }}
+      BENIGN_SET: ${{ inputs.benign_set }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +49,7 @@ jobs:
         run: python -m unittest discover tests
 
       - name: Fetch corpus (samples stay inside this VM)
-        run: python eval/fetch_corpus.py --out "$RUNNER_TEMP/corpus" --per-bucket "$PER_BUCKET" --seed "$SEED"
+        run: python eval/fetch_corpus.py --out "$RUNNER_TEMP/corpus" --per-bucket "$PER_BUCKET" --seed "$SEED" --benign-set "$BENIGN_SET"
 
       - name: Scan corpus (static analysis only)
         run: python eval/run_eval.py --corpus "$RUNNER_TEMP/corpus" --out results ${{ inputs.features && '--features' || '' }}
@@ -56,6 +62,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: eval-results-seed-${{ inputs.seed }}
+          name: eval-results-seed-${{ inputs.seed }}-${{ inputs.benign_set }}
           path: results/
           retention-days: 30

@@ -26,6 +26,13 @@ import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from repocheck.data import POPULAR_NPM, POPULAR_PYPI  # noqa: E402
+from holdout import HOLDOUT_NPM, HOLDOUT_PYPI  # noqa: E402
+
+BENIGN_SETS = {
+    "popular": (POPULAR_NPM, POPULAR_PYPI),  # used for tuning
+    "holdout": ([n for n in dict.fromkeys(HOLDOUT_NPM) if n not in POPULAR_NPM],  # measuring only
+                [n for n in dict.fromkeys(HOLDOUT_PYPI) if n.lower() not in {x.lower() for x in POPULAR_PYPI}]),
+}
 
 DATASET = "https://github.com/DataDog/malicious-software-packages-dataset"
 BUCKETS = ["samples/npm/malicious_intent", "samples/npm/compromised_lib",
@@ -104,15 +111,16 @@ def _get(url: str, binary=False):
         return data if binary else json.loads(data)
 
 
-def benign_urls(limit_npm: int, limit_pypi: int) -> list[tuple[str, str, str]]:
+def benign_urls(limit_npm: int, limit_pypi: int, which: str = "popular") -> list[tuple[str, str, str]]:
     out = []
-    for name in POPULAR_NPM[:limit_npm]:
+    npm, pypi = BENIGN_SETS[which]
+    for name in npm[:limit_npm]:
         try:
             meta = _get(f"https://registry.npmjs.org/{name.replace('/', '%2f')}/latest")
             out.append(("npm", name, meta["dist"]["tarball"]))
         except Exception as e:
             print(f"skip npm {name}: {e}", flush=True)
-    for name in POPULAR_PYPI[:limit_pypi]:
+    for name in pypi[:limit_pypi]:
         try:
             meta = _get(f"https://pypi.org/pypi/{name}/json")
             sdist = next((u["url"] for u in meta["urls"] if u["packagetype"] == "sdist"), None) or \
@@ -146,8 +154,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--work", default=None, help="scratch dir for the partial dataset clone")
     ap.add_argument("--per-bucket", type=int, default=150, help="malicious packages per ecosystem/category bucket")
-    ap.add_argument("--benign-npm", type=int, default=len(POPULAR_NPM))
-    ap.add_argument("--benign-pypi", type=int, default=len(POPULAR_PYPI))
+    ap.add_argument("--benign-npm", type=int, default=10_000)
+    ap.add_argument("--benign-pypi", type=int, default=10_000)
+    ap.add_argument("--benign-set", choices=sorted(BENIGN_SETS), default="popular",
+                    help="popular = the tuning set; holdout = never tuned on, for honest false-alarm rates")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--list-only", action="store_true", help="print what would be fetched; download no samples or tarballs")
     a = ap.parse_args()
@@ -156,16 +166,17 @@ def main():
     chosen = select_malicious(work, a.per_bucket, a.seed)
     if a.list_only:
         print("\n".join(chosen[:10]), f"\n... {len(chosen)} malicious samples selected")
-        urls = benign_urls(5, 5)
+        urls = benign_urls(5, 5, a.benign_set)
+        print(f"benign set {a.benign_set}: {len(BENIGN_SETS[a.benign_set][0])} npm + {len(BENIGN_SETS[a.benign_set][1])} pypi")
         print("\n".join(f"{e} {n} {u}" for e, n, u in urls))
         return
     # Hard stop: real malware is only ever downloaded inside a disposable CI runner, never on a PC.
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         sys.exit("refusing to download malware samples: this only runs inside a GitHub-hosted Actions VM")
     fetch_malicious(work, chosen, a.out)
-    fetch_benign(benign_urls(a.benign_npm, a.benign_pypi), a.out)
+    fetch_benign(benign_urls(a.benign_npm, a.benign_pypi, a.benign_set), a.out)
     with open(os.path.join(a.out, "corpus.json"), "w") as fh:
-        json.dump({"seed": a.seed, "per_bucket": a.per_bucket, "malicious": chosen}, fh, indent=1)
+        json.dump({"seed": a.seed, "per_bucket": a.per_bucket, "benign_set": a.benign_set, "malicious": chosen}, fh, indent=1)
 
 
 if __name__ == "__main__":
