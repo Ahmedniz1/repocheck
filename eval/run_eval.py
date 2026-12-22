@@ -23,6 +23,9 @@ sys.path.insert(0, os.path.join(HERE, "..", "tests"))
 from repocheck.fetch import load_dir  # noqa: E402
 from repocheck.scan import scan  # noqa: E402
 
+sys.path.insert(0, HERE)
+from features import features  # noqa: E402
+
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     if n == 0:
@@ -71,6 +74,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpus")
     ap.add_argument("--fixtures", action="store_true")
+    ap.add_argument("--features", action="store_true", help="add a code-free feature report per sample")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     source = samples_from_fixtures() if a.fixtures else samples_from_corpus(a.corpus)
@@ -79,7 +83,8 @@ def main():
     for label, eco, cat, pkg, loader in source:
         t = time.time()
         try:
-            rep = scan(loader(), online=False)
+            repo = loader()
+            rep = scan(repo, online=False)
         except Exception as e:  # a crash is a result too
             rows.append({"label": label, "eco": eco, "cat": cat, "pkg": pkg, "verdict": "error", "error": str(e)[:200]})
             continue
@@ -93,6 +98,8 @@ def main():
             row["paths"] = sorted({f.path for f in rep.findings})[:10]
             # our own rule titles only (they name the weak signs), never sample code
             row["signals"] = sorted({f"{f.rule}: {f.title[:140]}" for f in rep.signals})[:12]
+        if a.features:
+            row["feat"] = features(repo, rep)
         rows.append(row)
         if len(rows) % 50 == 0:
             print(f"scanned {len(rows)} ({time.time() - t0:.0f}s)", flush=True)

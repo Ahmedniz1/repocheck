@@ -15,6 +15,10 @@ on:
       seed:
         description: "Random seed for sample selection"
         default: "1"
+      features:
+        description: "Add code-free feature report (API names only) for diagnosis"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,7 +46,7 @@ jobs:
         run: python eval/fetch_corpus.py --out "$RUNNER_TEMP/corpus" --per-bucket "$PER_BUCKET" --seed "$SEED"
 
       - name: Scan corpus (static analysis only)
-        run: python eval/run_eval.py --corpus "$RUNNER_TEMP/corpus" --out results
+        run: python eval/run_eval.py --corpus "$RUNNER_TEMP/corpus" --out results ${{ inputs.features && '--features' || '' }}
 
       - name: Show summary
         if: always()
