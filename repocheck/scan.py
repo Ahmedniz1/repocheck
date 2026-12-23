@@ -104,7 +104,7 @@ def _kind(path: str, f, inv: Inventory) -> str | None:
     return None
 
 
-def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
+def scan(repo: Repo, online: bool = False, target: str = "", use_model: bool = True) -> Report:
     inv = Inventory(repo)
     inv.build()
     findings: list[Finding] = list(inv.findings)
@@ -297,5 +297,36 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
     auto_run = {p: c for p, c in inv.contexts.items() if any(k in c for k in ("auto", "run"))}
     if inv.binaries:
         notes.append(f"{len(inv.binaries)} committed binary file(s) cannot be inspected statically")
-    return Report(target or repo.name, verdict, shown, signals, auto_run, notes,
-                  {"files": len(repo.files), "scanned": scanned, "dependencies": len(dlist)})
+    rep = Report(target or repo.name, verdict, shown, signals, auto_run, notes,
+                 {"files": len(repo.files), "scanned": scanned, "dependencies": len(dlist)})
+    if verdict == "safe" and use_model:
+        _second_opinion(repo, rep)
+    return rep
+
+
+_MANIFESTS = ("package.json", "setup.py", "pyproject.toml", "setup.cfg", "PKG-INFO")
+
+
+def _second_opinion(repo: Repo, rep: Report) -> None:
+    """Review-only model for packages the rules found nothing in (repocheck/ml.py). Never blocks."""
+    from . import ml
+    from .featurize import features
+    model = ml.load()
+    if not model:
+        return
+    feat = features(repo, rep)
+    feat["is_package"] = any(n in repo.files for n in _MANIFESTS) or any(
+        p.count("/") == 1 and p.split("/")[1] in _MANIFESTS for p in repo.files)  # sdist/tarball top folder
+    if not ml.applies(feat):
+        return
+    v = ml.vectorize(feat, [f.rule for f in rep.signals])
+    s = ml.score(v, model)
+    if s <= model["threshold"]:
+        return
+    why = ", ".join(ml.describe(k) for k in ml.top_reasons(v, model))
+    path = next((f["path"] for f in feat["files"] if f["ctx"]), feat["files"][0]["path"] if feat["files"] else "")
+    rep.findings.append(Finding(
+        "ML-SECOND-OPINION", REVIEW, path, 1,
+        f"No rule matched, but a model trained on known malicious packages scores this package's shape "
+        f"{s:.2f} (mainly: {why}); have a look before installing", "", "model"))
+    rep.verdict = "review"

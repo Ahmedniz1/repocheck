@@ -67,6 +67,7 @@ def main(argv=None) -> int:
     ap.add_argument("-v", "--verbose", action="store_true", help="also show weak signals")
     ap.add_argument("--branch", help="branch or tag to fetch (git URLs only)")
     ap.add_argument("--no-color", action="store_true")
+    ap.add_argument("--no-model", action="store_true", help="rules only: skip the review-only second-opinion model")
     ap.add_argument("--version", action="version", version=f"repocheck {__version__}")
     a = ap.parse_args(argv)
     try:
@@ -74,7 +75,7 @@ def main(argv=None) -> int:
     except Exception as e:
         print(f"repocheck: could not load {a.target}: {e}", file=sys.stderr)
         return 3
-    report = scan(repo, online=not a.offline, target=a.target)
+    report = scan(repo, online=not a.offline, target=a.target, use_model=not a.no_model)
     if a.json:
         print(json.dumps(asdict(report), indent=2))
     else:
