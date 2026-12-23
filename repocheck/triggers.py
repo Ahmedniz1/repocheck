@@ -201,6 +201,7 @@ class Inventory:
                 self.findings.append(Finding("PARSE-ERROR", SIGNAL, path, 1, f"Could not parse: {exc}", "", "meta"))
         self._fake_assets()
         self._repo_level()
+        self._py_import_roots()
         self._follow_imports()
 
     # ------------------------------------------------------------- handlers
@@ -512,6 +513,29 @@ class Inventory:
     _IMPORT_JS = re.compile(r"""(?:require|import)\s*\(\s*['"](\.{1,2}/[^'"]+)['"]\s*\)|"""
                             r"""(?:import|export)\s[^'";]*?from\s*['"](\.{1,2}/[^'"]+)['"]|import\s+['"](\.{1,2}/[^'"]+)['"]""")
     _IMPORT_PY = re.compile(r"^\s*(?:from\s+(\.?[\w.]+)\s+import|import\s+([\w.]+))", re.M)
+
+    SMALL_PY_PACKAGE = 15  # code files; in a package this small, its import-time code is the package
+
+    def _py_import_roots(self):
+        """A small Python package's own modules run on `import`. In a big library, import-time code is one
+        part among many and stays unmarked (its install hooks are still covered); in a handful of files, it is
+        the whole point, so treat its top-level package and modules beside setup.py as run-when-used."""
+        files = self.repo.files
+        py = [p for p in files if p.endswith(".py") and not data.LOW_TRUST_DIR_RE.search(p)]
+        if not py or len(py) > self.SMALL_PY_PACKAGE:
+            return
+        setups = {posixpath.dirname(p) for p in files if posixpath.basename(p) in ("setup.py", "pyproject.toml", "setup.cfg")}
+        if not setups:
+            return
+        skip = {"setup.py", "conftest.py", "noxfile.py", "fabfile.py", "tasks.py", "docs.py"}
+        for p in py:
+            d, name = posixpath.dirname(p), posixpath.basename(p)
+            if name in skip:
+                continue
+            if name == "__init__.py" and posixpath.dirname(d) in setups | {s + "/src" if s else "src" for s in setups}:
+                self.mark(p, "run", "runs when the package is imported (small package)")
+            elif d in setups and name != "__init__.py":
+                self.mark(p, "run", "top-level module of a small package (runs when imported)")
 
     def _follow_imports(self):
         frontier = [(p, self.best(p)) for p in list(self.contexts)]
