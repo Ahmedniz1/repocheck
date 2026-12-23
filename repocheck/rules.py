@@ -267,6 +267,8 @@ _HOME = re.compile(r"os\s*\.\s*homedir\s*\(|process\.env\.(?:HOME|USERPROFILE|AP
                    r"\$env:(?:APPDATA|LOCALAPPDATA|USERPROFILE)|%APPDATA%|%LOCALAPPDATA%|%USERPROFILE%")
 _WALK = re.compile(r"readdir(?:Sync)?\s*\([^)]*recursive|\bwalk(?:Sync)?\s*\(|os\.walk\s*\(|\bglob(?:Sync)?\s*\(|rglob\s*\(|Get-ChildItem[^\n]*-Recurse")
 _PERSIST_PATH = re.compile(r"CurrentVersion\\{1,2}Run|Start Menu[\\/]{1,2}Programs[\\/]{1,2}Startup|shell:startup|"
+                           # the same folder built from separate pieces: join(..., 'Start Menu', 'Programs', 'Startup')
+                           r"[\"']Start Menu[\"']\s*,\s*[\"']Programs[\"']\s*,\s*[\"']Startup[\"']|"
                            r"LaunchAgents|LaunchDaemons|/etc/systemd/system|/etc/cron|\bschtasks\b|\bcrontab\s+(?:-|[\w/.~$\"'])|"
                            r"HKEY_CURRENT_USER\\{1,2}Software\\{1,2}Microsoft\\{1,2}Windows\\{1,2}CurrentVersion\\{1,2}Run")
 _PERSIST_WRITE = re.compile(r"writeFile|appendFile|createWriteStream|copyFile|\breg(?:\.exe)?\s+add|New-ItemProperty|"

@@ -66,6 +66,28 @@ HOOK_VOCAB = {
     "sh:npm_lifecycle_only": r"^\s*(?:npm run|tsc|node-gyp|husky|prebuild-install|node-pre-gyp)",
 }
 _HOOK_VOCAB = {k: re.compile(v) for k, v in {**VOCAB, **HOOK_VOCAB}.items()}
+LINE_VOCAB = re.compile(r"exec|eval|compile|__import__|chr\(|ord\(|join|lambda|import|b64|base64|zlib|marshal|"
+                        r"fromhex|decode|codecs|install_requires|long_description|description|subprocess|system|urlopen|"
+                        r"requests|socket|open\(|write|http|\\x[0-9a-f]{2}|\[\s*\d+\s*,")
+
+
+def line_profile(text: str) -> dict | None:
+    """Describe the longest line without copying it: length, character mix, vocabulary words present."""
+    lines = text.splitlines()
+    if not lines:
+        return None
+    i, line = max(enumerate(lines, 1), key=lambda x: len(x[1]))
+    if len(line) < 300:
+        return None
+    n = len(line)
+    return {"line": i, "len": n, "lead_ws": len(line) - len(line.lstrip()),
+            "ws": round(sum(c.isspace() for c in line) / n, 2),
+            "b64": round(sum(c.isalnum() or c in "+/=" for c in line) / n, 2),
+            "digits": round(sum(c.isdigit() for c in line) / n, 2),
+            "quote_start": line.lstrip()[:1] in ("'", '"') or bool(re.match(r"\s*\w+\s*=\s*[rbuf]*['\"]", line)),
+            "words": sorted({m.group(0)[:16] for m in LINE_VOCAB.finditer(line)})[:20]}
+
+
 HOOK_NAMES = ("preinstall", "install", "postinstall", "prepare", "preuninstall", "prepublish")
 
 
@@ -79,7 +101,12 @@ def features(repo, rep) -> dict:
         text = f.text
         feats = sorted(k for k, rx in _VOCAB.items() if rx.search(text))
         if feats:
-            files.append({"path": path[-80:], "ctx": ctx.get(path, []), "kb": f.size // 1024, "f": feats})
+            item = {"path": path[-80:], "ctx": ctx.get(path, []), "kb": f.size // 1024, "f": feats}
+            if ctx.get(path):
+                lp = line_profile(text)
+                if lp:
+                    item["longest"] = lp
+            files.append(item)
     files.sort(key=lambda x: (not x["ctx"], -len(x["f"])))
     hooks, hook_f = [], set()
     pjs = sorted((p for p in repo.files if posixpath.basename(p) == "package.json"), key=lambda p: (p.count("/"), p))

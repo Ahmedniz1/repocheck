@@ -22,6 +22,7 @@ TASTE_ONLY_IN_BUILD = {"OBFUSCATED"}  # expected in minified/vendored output
 CONTEXT_SENSITIVE = {"DOWNLOAD-RUN", "RC-WRITE", "CRED-NET"}
 # Install-time recon shapes: only meaningful in a file that runs automatically (install hooks, setup.py).
 AUTO_ONLY = {"RECON-NET", "EXFIL-HOST"}
+SMALL_PACKAGE = 15  # code files; EXFIL-HOST also counts in the run-when-used code of a package this small
 # "Can do something dangerous" shapes that ordinary tools also have (module loaders, service managers, security
 # tools describing attacks). They block only where the file runs on its own; elsewhere they are a review.
 LOADER_SHAPES = {"LOADER", "DECODE-EXEC", "ASSET-EXEC"}
@@ -78,6 +79,10 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
     findings: list[Finding] = list(inv.findings)
     notes: list[str] = list(repo.notes)
     scanned = 0
+    # A package of a handful of code files has no unrelated features to explain a data-catching endpoint.
+    n_code = sum(1 for p in repo.files if posixpath.splitext(p)[1].lower() in data.JS_EXT | data.PY_EXT
+                 and not data.LOW_TRUST_DIR_RE.search(p) and not data.BUILD_OUTPUT_RE.search(p))
+    small_pkg = 0 < n_code <= SMALL_PACKAGE
 
     for path, f in sorted(repo.files.items()):
         if f.data is None:
@@ -161,7 +166,7 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                 c.severity = SIGNAL  # minified/vendored data tables (e.g. Unicode regex ranges)
             if (c.rule in CONTEXT_SENSITIVE or c.rule == "RECON-EXFIL") and ctx not in ("auto", "run"):
                 c.severity = SIGNAL
-            if c.rule in AUTO_ONLY and ctx != "auto":
+            if c.rule in AUTO_ONLY and ctx != "auto" and not (c.rule == "EXFIL-HOST" and ctx == "run" and small_pkg):
                 c.severity = SIGNAL
             if c.rule in CONTEXT_SENSITIVE and ctx not in ("auto", "run"):
                 c.severity = SIGNAL
