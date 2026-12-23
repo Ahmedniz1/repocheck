@@ -43,13 +43,15 @@ def _packed_line(text: str):
     n = len(line)
     if n < PACKED_LINE_MIN:
         return None
-    if len(_HEX_ESC.findall(line)) * 4 / n > 0.6:
+    if len(_HEX_ESC.findall(line)) * 4 / n > 0.4:  # quoted escapes ('\\x41', ...) sit around 0.55
         return i, "hex escapes"
     if sum(c.isdigit() for c in line) / n > 0.4 and line.count(",") / n > 0.15:
         return i, "a list of numbers"
     body = line.strip().strip("'\"")
     if sum(c.isalnum() or c in "+/=" for c in body) / max(len(body), 1) > 0.97 and " " not in body:
         return i, "base64-like text"
+    if sum(c.isalnum() for c in line) / n < 0.45:  # code is ~0.65 letters/digits, prose ~0.8
+        return i, "mostly symbols"
     return None
 
 

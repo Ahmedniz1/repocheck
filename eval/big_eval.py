@@ -191,6 +191,7 @@ def main():
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--work", default=None)
     ap.add_argument("--features", action="store_true")
+    ap.add_argument("--names", help="JSON list of 'cat/name' samples: scan only these (diagnostic runs)")
     ap.add_argument("--merge", help="directory holding the shard results to combine")
     ap.add_argument("--plan", action="store_true", help="print selection sizes; download no samples")
     a = ap.parse_args()
@@ -200,6 +201,9 @@ def main():
     work = a.work or os.path.join(a.out, "_work")
     os.makedirs(work, exist_ok=True)
     items = plan(work)
+    if a.names:
+        want = set(json.load(open(a.names)))
+        items = [i for i in items if f"{i['cat']}/{i['name']}" in want]
     if a.plan:
         from collections import Counter
         print(Counter((i["label"], i["eco"], i["cat"], i["split"]) for i in items))

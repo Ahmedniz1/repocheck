@@ -71,6 +71,10 @@ LINE_VOCAB = re.compile(r"exec|eval|compile|__import__|chr\(|ord\(|join|lambda|i
                         r"requests|socket|open\(|write|http|\\x[0-9a-f]{2}|\[\s*\d+\s*,")
 
 
+from collections import Counter  # noqa: E402
+from repocheck.scan import _ACTS, _packed_line  # noqa: E402
+
+
 def line_profile(text: str) -> dict | None:
     """Describe the longest line without copying it: length, character mix, vocabulary words present."""
     lines = text.splitlines()
@@ -84,6 +88,11 @@ def line_profile(text: str) -> dict | None:
             "ws": round(sum(c.isspace() for c in line) / n, 2),
             "b64": round(sum(c.isalnum() or c in "+/=" for c in line) / n, 2),
             "digits": round(sum(c.isdigit() for c in line) / n, 2),
+            "hex": round(len(re.findall(r"\\x[0-9a-fA-F]{2}", line)) * 4 / n, 2),
+            "alnum": round(sum(c.isalnum() for c in line) / n, 2),
+            "top_sym": [(c, round(k / n, 2)) for c, k in Counter(ch for ch in line if not ch.isalnum()).most_common(6)],
+            "acts": sorted({m.group(0) for m in _ACTS.finditer(text)})[:6],
+            "packed": bool(_packed_line(text)),
             "quote_start": line.lstrip()[:1] in ("'", '"') or bool(re.match(r"\s*\w+\s*=\s*[rbuf]*['\"]", line)),
             "words": sorted({m.group(0)[:16] for m in LINE_VOCAB.finditer(line)})[:20]}
 
