@@ -104,15 +104,21 @@ def main():
         if len(rows) % 50 == 0:
             print(f"scanned {len(rows)} ({time.time() - t0:.0f}s)", flush=True)
 
-    os.makedirs(a.out, exist_ok=True)
-    with open(os.path.join(a.out, "results.json"), "w") as fh:
+    write_report(rows, a.out, time.time() - t0)
+
+
+def write_report(rows: list[dict], out: str, elapsed: float, extra: list[str] | None = None):
+    """results.json + summary.md. Only rows labelled malicious/benign count; `extra` lines go after the header."""
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "results.json"), "w") as fh:
         json.dump(rows, fh, indent=1)
 
     mal = [r for r in rows if r["label"] == "malicious"]
     ben = [r for r in rows if r["label"] == "benign"]
     lines = ["# repocheck evaluation", "",
-             f"Scanned {len(rows)} samples in {time.time() - t0:.0f}s "
+             f"Scanned {len(rows)} samples in {elapsed:.0f}s "
              f"({len(mal)} malicious, {len(ben)} benign). Static analysis only; offline mode.", ""]
+    lines += extra or []
     lines += ["## Malicious samples (recall)", "", "| Bucket | n | Detected (block or review) | Blocked | Errors |",
               "|---|---|---|---|---|"]
     buckets = sorted({(r["eco"], r["cat"]) for r in mal}) + [("all", "")]
@@ -150,7 +156,7 @@ def main():
     errs = [r for r in rows if r["verdict"] == "error"]
     if errs:
         lines += ["", "## Errors", ""] + [f"- {r['label']} {r['pkg']}: {r['error']}" for r in errs[:30]]
-    with open(os.path.join(a.out, "summary.md"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     print("\n".join(lines[:30]))
 

@@ -1,0 +1,65 @@
+# Repo-shaped evaluation in a disposable GitHub-hosted VM: real infected repos from the PolinRider
+# campaign list vs ordinary repos of the same kind.
+#
+# Repos are cloned with --no-checkout and read from git's object store in memory; nothing from them is
+# executed, and the VM is destroyed when the job ends. The uploaded report contains verdicts, rule ids
+# and file paths for infected repos, never their code.
+
+name: repo-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      per_group:
+        description: "Infected repos per group (config / app_code / fake_font)"
+        default: "50"
+      seed:
+        description: "Random seed for sample selection"
+        default: "1"
+      clean_set:
+        description: "Ordinary repos: tune (rules may be adjusted on it) or holdout (untouched)"
+        type: choice
+        options: [tune, holdout]
+        default: tune
+      features:
+        description: "Add code-free feature report (API names only) for diagnosis"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regression suite (inert fixtures)
+        run: python -m unittest discover tests
+
+      - name: Fetch and scan repos (static analysis only, inside this VM)
+        env:
+          PER_GROUP: ${{ inputs.per_group }}
+          SEED: ${{ inputs.seed }}
+          CLEAN_SET: ${{ inputs.clean_set }}
+        run: python eval/repo_eval.py --out results --per-group "$PER_GROUP" --seed "$SEED" --clean-set "$CLEAN_SET" ${{ inputs.features && '--features' || '' }}
+
+      - name: Show summary
+        if: always()
+        run: test -f results/summary.md && cat results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload report (no repo code)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-eval-seed-${{ inputs.seed }}-${{ inputs.clean_set }}
+          path: results/
+          retention-days: 30
