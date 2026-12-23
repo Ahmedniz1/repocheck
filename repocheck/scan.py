@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import data, deps
-from .fetch import Repo
+from .fetch import MAX_FILE_BYTES, Repo
 from .model import BLOCK, RANK, REVIEW, SIGNAL, Finding, downgrade
 from .pyscan import analyze_python
 from .rules import WEAK_STRONGER, analyze_command, analyze_js, analyze_text, combine
@@ -81,6 +81,12 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
 
     for path, f in sorted(repo.files.items()):
         if f.data is None:
+            notes.append(f"Skipped large file {path} ({f.size // 1024} KB)")
+            continue
+        # Big files are bundles and vendored libraries; they are read only when an install hook runs them,
+        # which is exactly where worm payloads (multi-megabyte bundle.js) sit.
+        huge = f.size > MAX_FILE_BYTES
+        if huge and inv.best(path) != "auto":
             notes.append(f"Skipped large file {path} ({f.size // 1024} KB)")
             continue
         kind = _kind(path, f, inv)
@@ -183,6 +189,14 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                 if c.severity != SIGNAL and c.rule not in ("B64-URL", "HIDDEN-CODE"):  # disguises, not library habits
                     c.severity = downgrade(c.severity)
                     c.notes.append("in build output / bundled files that nothing here runs")
+        if huge:
+            hidden = traits.get("obfuscated") or traits.get("padding")
+            content.append(Finding(
+                "HOOK-RUNS-HUGE", BLOCK if hidden else REVIEW, path, hidden[0] if hidden else 1,
+                f"An install hook runs this {f.size / 1048576:.1f} MB file"
+                + (" and its code is deliberately obfuscated" if hidden else "")
+                + "; install scripts are normally small, and npm worms hide their payload in a big bundle",
+                hidden[1] if hidden else "", "trigger"))
         opaque = traits.get("dyn_exec_opaque") if kind == "py" else traits.get("dyn_exec")
         if opaque and (ctx == "auto" or (ctx == "run" and data.FRAMEWORK_CONFIG_RE.search(path))) \
                 and not any(c.severity == BLOCK for c in content):

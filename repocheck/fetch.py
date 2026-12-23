@@ -13,7 +13,13 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 
-MAX_FILE_BYTES = 2 * 1024 * 1024  # larger files are listed but not read
+MAX_FILE_BYTES = 2 * 1024 * 1024  # larger files are listed; they are scanned only if an install hook runs them
+MAX_SCRIPT_BYTES = 32 * 1024 * 1024  # script files are read up to this size, in case a hook runs one (worm bundles are 3-10 MB)
+_SCRIPT_EXT = (".js", ".cjs", ".mjs", ".ts", ".py", ".sh")
+
+
+def read_limit(path: str) -> int:
+    return MAX_SCRIPT_BYTES if path.lower().endswith(_SCRIPT_EXT) else MAX_FILE_BYTES
 SKIP_DIRS = {".git", ".hg", ".svn"}
 BULKY_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".turbo", "target", ".gradle"}
 
@@ -84,7 +90,7 @@ def load_dir(root: str) -> Repo:
             try:
                 size = os.path.getsize(full)
                 data = None
-                if size <= MAX_FILE_BYTES:
+                if size <= read_limit(rel):
                     with open(full, "rb") as fh:
                         data = fh.read()
             except OSError:
@@ -143,13 +149,13 @@ def load_git(url: str, branch: str | None = None) -> Repo:
                 wanted.append((path, sha, -1))
                 continue
             wanted.append((path, sha, size))
-        to_read = [(p, s, z) for p, s, z in wanted if z == -1 or z <= MAX_FILE_BYTES]
+        to_read = [(p, s, z) for p, s, z in wanted if z == -1 or z <= read_limit(p)]
         contents = _cat_batch(tmp, [s for _, s, _ in to_read])
         for path, sha, size in wanted:
             if size == -1:
                 repo.symlinks.append((path, contents.get(sha, b"").decode("utf-8", "replace")))
                 continue
-            repo.files[path] = RepoFile(path, contents.get(sha) if size <= MAX_FILE_BYTES else None, size)
+            repo.files[path] = RepoFile(path, contents.get(sha) if size <= read_limit(path) else None, size)
         return repo
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -185,13 +191,13 @@ def load_archive_bytes(name: str, blob: bytes) -> Repo:
         with tarfile.open(fileobj=io.BytesIO(blob)) as t:
             for m in t.getmembers():
                 if m.isfile():
-                    data = t.extractfile(m).read() if m.size <= MAX_FILE_BYTES else None
+                    data = t.extractfile(m).read() if m.size <= read_limit(m.name) else None
                     entries.append((m.name, data, m.size))
     else:
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
             for i in z.infolist():
                 if not i.is_dir():
-                    entries.append((i.filename, z.read(i) if i.file_size <= MAX_FILE_BYTES else None, i.file_size))
+                    entries.append((i.filename, z.read(i) if i.file_size <= read_limit(i.filename) else None, i.file_size))
     # drop a single wrapper folder ("package/", "name-1.0/")
     tops = {p.replace("\\", "/").lstrip("./").split("/")[0] for p, _, _ in entries}
     strip = len(tops) == 1 and all("/" in p.replace("\\", "/").lstrip("./") for p, _, _ in entries)

@@ -232,6 +232,16 @@ MALICIOUS = [
     ("M36 postinstall DNS lookup to a catcher host", "review", {
         "package.json": '{"name":"x","version":"1.0.0","scripts":{"postinstall":"nslookup inert0.oast.fun.invalid"}}',
     }),
+    # Worm shape (Shai-Hulud style): an install hook runs a multi-megabyte bundle. Built from repeated inert text.
+    ("M38 postinstall runs a 3 MB obfuscated bundle", "block", {
+        "package.json": '{"name":"@scope/lib","version":"4.2.1","scripts":{"postinstall":"node bundle.js"}}',
+        "bundle.js": "".join(f"var _0x{i:04x}=['inert'];" for i in range(40)) + "\n"
+                     + "function f(a){return a+1;}\n" * 120000,
+    }),
+    ("M39 preinstall runs a 3 MB plain bundle", "review", {
+        "package.json": '{"name":"@scope/lib","version":"4.2.1","scripts":{"preinstall":"node setup.js"}}',
+        "setup.js": "function f(a){return a+1;}\n" * 120000,
+    }),
 ]
 
 BENIGN = [
@@ -380,6 +390,11 @@ BENIGN = [
     }),
     ("B32 key-name table with a direction mark as data", "safe", {
         "keys/names.py": "NAMES = {\n    'pop directional formatting': '\u202c',\n    'enter': '\\n',\n}\n",
+    }),
+    ("B34 big bundle in dist that no hook runs", "safe", {
+        "package.json": '{"name":"ui","version":"1.0.0","main":"dist/ui.js","scripts":{"postinstall":"node install.js"}}',
+        "install.js": "console.log('thanks for installing');\n",
+        "dist/ui.js": "function f(a){return a+1;}\n" * 120000,
     }),
     ("B33 process manager writes a systemd unit (library code)", "review", {
         "package.json": '{"name":"procman","version":"1.0.0","main":"lib/api.js"}',
