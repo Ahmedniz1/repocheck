@@ -70,23 +70,41 @@ def samples_from_fixtures():
         yield ("malicious" if malicious else "benign"), "fixture", "all", name, (lambda n=name, f=files: to_repo(n, f))
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--corpus")
-    ap.add_argument("--fixtures", action="store_true")
-    ap.add_argument("--features", action="store_true", help="add a code-free feature report per sample")
-    ap.add_argument("--out", required=True)
-    a = ap.parse_args()
-    source = samples_from_fixtures() if a.fixtures else samples_from_corpus(a.corpus)
+SAMPLE_TIMEOUT = 300  # seconds; a sample that takes longer is recorded as an error (counts as not detected)
+
+
+class _Timeout(Exception):
+    pass
+
+
+def _on_alarm(signum, frame):
+    raise _Timeout()
+
+
+def scan_samples(source, with_features: bool = False, extra: dict | None = None) -> list[dict]:
+    """Scan (label, eco, cat, pkg, loader) tuples into result rows. `extra(row)` may add fields (e.g. split)."""
+    import signal
+    use_alarm = hasattr(signal, "SIGALRM")
+    if use_alarm:
+        signal.signal(signal.SIGALRM, _on_alarm)
     rows = []
     t0 = time.time()
     for label, eco, cat, pkg, loader in source:
         t = time.time()
+        if use_alarm:
+            signal.alarm(SAMPLE_TIMEOUT)
         try:
             repo = loader()
             rep = scan(repo, online=False)
-        except Exception as e:  # a crash is a result too
-            rows.append({"label": label, "eco": eco, "cat": cat, "pkg": pkg, "verdict": "error", "error": str(e)[:200]})
+            if use_alarm:
+                signal.alarm(0)
+        except BaseException as e:  # a crash or a timeout is a result too
+            if use_alarm:
+                signal.alarm(0)
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            err = "timeout" if isinstance(e, _Timeout) else str(e)[:200]
+            rows.append({"label": label, "eco": eco, "cat": cat, "pkg": pkg, "verdict": "error", "error": err})
             continue
         row = {"label": label, "eco": eco, "cat": cat, "pkg": pkg, "verdict": rep.verdict,
                "rules": sorted({f.rule for f in rep.findings}), "files": rep.stats["files"],
@@ -98,16 +116,28 @@ def main():
             row["paths"] = sorted({f.path for f in rep.findings})[:10]
             # our own rule titles only (they name the weak signs), never sample code
             row["signals"] = sorted({f"{f.rule}: {f.title[:140]}" for f in rep.signals})[:12]
-        if a.features:
+        if with_features:
             row["feat"] = features(repo, rep)
         rows.append(row)
-        if len(rows) % 50 == 0:
+        if len(rows) % 100 == 0:
             print(f"scanned {len(rows)} ({time.time() - t0:.0f}s)", flush=True)
+    return rows
 
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--corpus")
+    ap.add_argument("--fixtures", action="store_true")
+    ap.add_argument("--features", action="store_true", help="add a code-free feature report per sample")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    source = samples_from_fixtures() if a.fixtures else samples_from_corpus(a.corpus)
+    t0 = time.time()
+    rows = scan_samples(source, a.features)
     write_report(rows, a.out, time.time() - t0)
 
 
-def write_report(rows: list[dict], out: str, elapsed: float, extra: list[str] | None = None):
+def write_report(rows: list[dict], out: str, elapsed: float, extra: list[str] | None = None, details: bool = True):
     """results.json + summary.md. Only rows labelled malicious/benign count; `extra` lines go after the header."""
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "results.json"), "w") as fh:
@@ -143,19 +173,20 @@ def write_report(rows: list[dict], out: str, elapsed: float, extra: list[str] | 
     cb = Counter(x for r in ben for x in r.get("rules", []))
     for rule in sorted(set(cm) | set(cb), key=lambda k: -(cm[k] + cb[k])):
         lines.append(f"| {rule} | {cm[rule]} | {cb[rule]} |")
-    missed = [r for r in mal if r["verdict"] == "safe"]
-    lines += ["", f"## Missed malicious samples ({len(missed)})", "",
-              "Names only. Inspect them inside the disposable VM, never locally.", ""]
-    lines += [f"- {r['eco']}/{r['cat']}/{r['pkg']} ({r.get('files', '?')} files)" for r in missed[:80]]
-    alarms = [r for r in ben if r["verdict"] in ("block", "review")]
-    lines += ["", f"## Benign false alarms ({len(alarms)})", ""]
-    for r in alarms[:60]:
-        lines.append(f"- **{r['verdict']}** {r['eco']}/{r['pkg']}")
-        for f in r.get("findings", [])[:3]:
-            lines.append(f"  - `{f['rule']}` {f['path']}:{f['line']} — {f['title'][:110]}")
-    errs = [r for r in rows if r["verdict"] == "error"]
-    if errs:
-        lines += ["", "## Errors", ""] + [f"- {r['label']} {r['pkg']}: {r['error']}" for r in errs[:30]]
+    if details:  # names of misses and false alarms (never for a held-out test split)
+        missed = [r for r in mal if r["verdict"] == "safe"]
+        lines += ["", f"## Missed malicious samples ({len(missed)})", "",
+                  "Names only. Inspect them inside the disposable VM, never locally.", ""]
+        lines += [f"- {r['eco']}/{r['cat']}/{r['pkg']} ({r.get('files', '?')} files)" for r in missed[:80]]
+        alarms = [r for r in ben if r["verdict"] in ("block", "review")]
+        lines += ["", f"## Benign false alarms ({len(alarms)})", ""]
+        for r in alarms[:60]:
+            lines.append(f"- **{r['verdict']}** {r['eco']}/{r['pkg']}")
+            for f in r.get("findings", [])[:3]:
+                lines.append(f"  - `{f['rule']}` {f['path']}:{f['line']} — {f['title'][:110]}")
+        errs = [r for r in rows if r["verdict"] == "error"]
+        if errs:
+            lines += ["", "## Errors", ""] + [f"- {r['label']} {r['pkg']}: {r['error']}" for r in errs[:30]]
     with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     print("\n".join(lines[:30]))

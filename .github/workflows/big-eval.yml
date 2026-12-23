@@ -1,0 +1,82 @@
+# Broad benchmark (bench v1) in disposable GitHub-hosted VMs, split into parallel shards.
+#
+# Real malware is downloaded, unpacked and statically scanned INSIDE these runners only. Nothing from it is
+# executed, and each VM is destroyed when its job ends. Uploaded reports hold verdicts, rule ids and file
+# paths, never sample code. See eval/big_eval.py for what the benchmark contains and how it is split.
+
+name: big-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      features:
+        description: "Add code-free feature report (API names only) for diagnosis"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regression suite (inert fixtures)
+        run: python -m unittest discover tests
+
+      - name: Fetch and scan this shard (inside this VM only)
+        run: python eval/big_eval.py --shard ${{ matrix.shard }} --shards 12 --out "$RUNNER_TEMP/shard" ${{ inputs.features && '--features' || '' }}
+
+      - name: Keep only the results file (no samples)
+        if: always()
+        run: mkdir -p results && cp "$RUNNER_TEMP/shard/results.json" results/ || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: big-shard-${{ matrix.shard }}
+          path: results/
+          retention-days: 30
+
+  merge:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: big-shard-*
+          path: shards
+
+      - name: Combine shards
+        run: |
+          python eval/big_eval.py --merge shards --out final
+          for s in all dev test; do echo "# $s" >> "$GITHUB_STEP_SUMMARY"; sed -n '1,40p' "final/$s/summary.md" >> "$GITHUB_STEP_SUMMARY"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: big-eval-results
+          path: final/
+          retention-days: 30
