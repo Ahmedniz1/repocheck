@@ -33,6 +33,12 @@ _UNIX_SERVICE = re.compile(r"systemd|cron|Launch(?:Agents|Daemons)|launchctl|ini
 _HEX_ESC = re.compile(r"\\x[0-9a-fA-F]{2}")
 _ACTS = re.compile(r"\.write\(|writeFile|\bexec\(|\beval\(|subprocess|os\.system|child_process|\bspawn|new Function")
 PACKED_LINE_MIN = 10000
+_CHILD = re.compile(r"child_process|\bexecSync\(|\bspawn(?:Sync)?\(")
+
+
+def _line_of(text: str, needle: str) -> int:
+    i = text.find(needle)
+    return text.count("\n", 0, i) + 1 if i >= 0 else 1
 
 
 def _packed_line(text: str):
@@ -233,6 +239,14 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                 "PACKED-PAYLOAD", REVIEW, path, packed[0],
                 f"A file that runs when you install or use this package holds a {len(text) // 1024} KB line made of "
                 f"{packed[1]} and writes or executes something; packed payloads look like this", "", "combo"))
+        if kind == "js" and (ctx == "auto" or (ctx == "run" and small_pkg)) and not in_build \
+                and _CHILD.search(text) and not any(c.severity == BLOCK for c in content):
+            ip = data.public_ips(text, data.IP_LITERAL_RE)
+            if ip:
+                content.append(Finding(
+                    "CHILD-IP", REVIEW, path, _line_of(text, ip),
+                    f"A file that runs when you install or use this small package starts programs and hard-codes the "
+                    f"address {ip}; remote shells and droppers look like this", "", "combo"))
         opaque = traits.get("dyn_exec_opaque") if kind == "py" else traits.get("dyn_exec")
         if opaque and (ctx == "auto" or (ctx == "run" and data.FRAMEWORK_CONFIG_RE.search(path))) \
                 and not any(c.severity == BLOCK for c in content):

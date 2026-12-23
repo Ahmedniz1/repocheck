@@ -264,6 +264,14 @@ MALICIOUS = [
                     "open('/tmp/.x', 'w').write(D)\n"
                     "setup(name='pkgy', version='0.0.1')\n",
     }),
+    ("M43 preinstall hook pings a bare IP address", "review", {
+        "package.json": '{"name":"corp-utils","version":"9.9.9","scripts":{"preinstall":"curl -s http://203.0.113.9:8080/p >/dev/null"}}',
+    }),
+    ("M44 small package's main file spawns a shell next to a hard-coded IP", "review", {
+        "package.json": '{"name":"tiny-helper","version":"1.0.0","main":"index.js"}',
+        "index.js": "const { spawn } = require('child_process');\nconst net = require('net');\n"
+                    "const HOST = '203.0.113.9';\n// inert fixture: never connects\nmodule.exports = () => [spawn, net, HOST];\n",
+    }),
 ]
 
 BENIGN = [
@@ -422,6 +430,11 @@ BENIGN = [
     ("B36 setup.py with a 14 KB inline long_description", "safe", {
         "setup.py": "from setuptools import setup\n"
                     "setup(name='docsy', version='2.0', long_description='" + "Docsy formats docs nicely. " * 520 + "')\n",
+    }),
+    ("B37 small CLI pings a public DNS resolver to check connectivity", "safe", {
+        "package.json": '{"name":"netcheck","version":"1.0.0","main":"index.js","bin":{"netcheck":"index.js"}}',
+        "index.js": "const { execSync } = require('child_process');\n"
+                    "module.exports = () => execSync('ping -c 1 ' + '8.8.8.8').toString();\n",
     }),
     ("B34 big bundle in dist that no hook runs", "safe", {
         "package.json": '{"name":"ui","version":"1.0.0","main":"dist/ui.js","scripts":{"postinstall":"node install.js"}}',

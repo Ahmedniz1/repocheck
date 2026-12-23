@@ -109,7 +109,24 @@ PAYLOAD_HOST_RE = re.compile(
     r"gist\.githubusercontent\.com|\.glitch\.me|ipfs\.io/ipfs|transfer\.sh|file\.io|drive\.google\.com/uc|"
     r"dl\.dropboxusercontent\.com|bsc-dataseed|api\.trongrid\.io|polygon-rpc\.com|aptoslabs\.com|"
     r"cdn\.discordapp\.com/attachments|bit\.ly/|tinyurl\.com/|is\.gd/|cutt\.ly/", re.I)
+IP_LITERAL_RE = re.compile(r"['\"`](\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})['\"`:]")
+SH_IP_RE = re.compile(r"(?:https?://|@|\s)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
 RAW_IP_URL_RE = re.compile(r"https?://(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d+)?")
+
+
+# Public resolvers that connectivity checks hard-code; not attacker infrastructure.
+WELL_KNOWN_IPS = {"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222",
+                  "208.67.220.220", "4.2.2.1", "4.2.2.2"}
+
+
+def public_ips(text: str, pattern) -> str | None:
+    """First public, non-resolver IPv4 matched by `pattern` (four groups), else None."""
+    for m in pattern.finditer(text):
+        q = tuple(int(x) for x in m.groups())
+        ip = ".".join(map(str, q))
+        if max(q) <= 255 and is_public_ip(*q) and ip not in WELL_KNOWN_IPS:
+            return ip
+    return None
 
 
 def is_public_ip(a: int, b: int, c: int, d: int) -> bool:

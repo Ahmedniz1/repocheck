@@ -60,6 +60,8 @@ _SH_ID_SUBST = re.compile(r"\$\(\s*(?:whoami|hostname|id|uname|pwd)\b|`\s*(?:who
                           r"\$\{?(?:USER|USERNAME|HOSTNAME|LOGNAME)\b|%(?:USERNAME|COMPUTERNAME|USERDOMAIN)%|"
                           r"\$env:(?:USERNAME|COMPUTERNAME)|/etc/(?:passwd|shadow|hosts)\b", _I)
 
+_SH_INLINE = re.compile(r"\b(?:node|bun|deno)\s+(?:-e|--eval|-p)\b|\bpython3?\s+-c\b", _I)
+
 CONTEXT_SEVERITY = {"auto": BLOCK, "run": BLOCK, "manual": REVIEW, "agent-doc": REVIEW, "container": SIGNAL}
 CONTEXT_WORDS = {
     "auto": "runs automatically",
@@ -90,9 +92,21 @@ def analyze_command(cmd: str, path: str, line: int, context: str, where: str = "
             findings.append(Finding("SH-RECON-EXFIL", BLOCK, path, line,
                                     f"Sends your username/hostname/system files to a server ({where + ': ' if where else ''}"
                                     f"{CONTEXT_WORDS[context]})", snippet(cmd, idm.start()), "shell"))
+        elif context == "auto" and not hostm and data.public_ips(cmd, data.SH_IP_RE):
+            ip = data.public_ips(cmd, data.SH_IP_RE)
+            findings.append(Finding("SH-RAW-IP", REVIEW, path, line,
+                                    f"An install hook contacts a bare IP address ({ip}; {where + ': ' if where else ''}"
+                                    f"{CONTEXT_WORDS[context]}); real packages download from named hosts",
+                                    snippet(cmd, cmd.find(ip)), "shell"))
         elif hostm:
             findings.append(Finding("SH-EXFIL-HOST", REVIEW, path, line,
                                     f"Contacts a webhook/out-of-band data-catching endpoint ({hostm.group(0).strip('./')}; "
+                                    f"{where + ': ' if where else ''}{CONTEXT_WORDS[context]})", snippet(cmd, hostm.start()), "shell"))
+    if context == "auto" and _SH_INLINE.search(cmd) and not _SH_NET_TOOL.search(cmd):
+        hostm = data.EXFIL_HOST_RE.search(cmd)
+        if hostm:
+            findings.append(Finding("SH-EXFIL-HOST", REVIEW, path, line,
+                                    f"Inline code contacts a webhook/out-of-band data-catching endpoint ({hostm.group(0).strip('./')}; "
                                     f"{where + ': ' if where else ''}{CONTEXT_WORDS[context]})", snippet(cmd, hostm.start()), "shell"))
     return findings, command_file_refs(cmd)
 
