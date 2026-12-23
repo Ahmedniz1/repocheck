@@ -1,0 +1,79 @@
+# Bench v2, legitimate side: ~15,000 random long-lived npm and PyPI packages, scanned for false alarms
+# and code-free features (model training). Only legitimate packages are downloaded here.
+
+name: benign-big
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pick packages (metadata only)
+        run: python eval/benign_big.py --pick picked.json --out "$RUNNER_TEMP/pick"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benign-picked
+          path: picked.json
+
+  scan:
+    needs: pick
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: benign-picked
+      - name: Download, scan and record features
+        run: python eval/benign_big.py --scan picked.json --shard ${{ matrix.shard }} --shards 12 --out "$RUNNER_TEMP/shard"
+      - name: Keep only results
+        if: always()
+        run: mkdir -p results && cp "$RUNNER_TEMP/shard/results.json" "$RUNNER_TEMP/shard/stats.json" results/ || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benign-shard-${{ matrix.shard }}
+          path: results/
+          retention-days: 7
+
+  merge:
+    needs: scan
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: benign-shard-*
+          path: shards
+      - name: Combine shards
+        run: python eval/benign_big.py --merge shards --out final && python -c "import glob,json;print({k:sum(json.load(open(f))[k] for f in glob.glob('shards/**/stats.json',recursive=True)) for k in ('items','scanned','tea_spam')})" | tee final/stats.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benign-big-results
+          path: final/
