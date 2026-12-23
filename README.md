@@ -113,7 +113,6 @@ VM when you can, and keep VS Code's Workspace Trust on (Restricted Mode).
 
 ```
 python -m unittest discover tests     # inert fixtures: malicious-looking patterns that do nothing
-uvx --with pillow --with numpy --with imageio-ffmpeg python docs/make_demo.py   # re-render demo.mp4 + demo.gif
 ```
 
 The benchmark runs only in GitHub Actions (`.github/workflows/big-eval.yml`). `eval/big_eval.py` refuses to
