@@ -2,7 +2,7 @@
 
 **Check an untrusted repo or package before you open, install or run it.**
 
-Someone sends you a "take-home task", a "cool AI tool" or a "can you fix this bug?" project. You clone it,
+A new freelance client sends you their project: "can you fix this bug?" Or someone shares a "cool AI tool". You clone it,
 open it in VS Code, and run `npm install`. By then it may already have run code on your machine: a
 `postinstall` hook, a VS Code task that runs on folder open, a config file that a dev server loads.
 
@@ -16,14 +16,14 @@ and whether any of that code looks malicious.
 No install needed if you have [uv](https://docs.astral.sh/uv/):
 
 ```
-uvx --from git+https://github.com/Ahmedniz1/repocheck repocheck https://github.com/someone/take-home-task
+uvx --from git+https://github.com/Ahmedniz1/repocheck repocheck https://github.com/someone/client-project
 ```
 
 Or install it once with pip or pipx (Python 3.11+, no dependencies):
 
 ```
 pipx install git+https://github.com/Ahmedniz1/repocheck
-repocheck https://github.com/someone/take-home-task     # a git URL: fetched safely, never checked out
+repocheck https://github.com/someone/client-project      # a git URL: fetched safely, never checked out
 repocheck ./folder-you-already-cloned                  # a local folder
 ```
 
@@ -32,11 +32,11 @@ Options: `--offline` (skip dependency lookups), `--verbose` (also show weak sign
 Try it on the two inert examples in this repo:
 
 ```
-repocheck examples/fake-take-home    # DON'T RUN
-repocheck examples/clean-app         # NO KNOWN RED FLAGS
+repocheck examples/fake-client-project   # DON'T RUN
+repocheck examples/clean-app            # NO KNOWN RED FLAGS
 ```
 
-(Scanning this whole repo reports DON'T RUN: that is the inert `examples/fake-take-home`, working as intended.)
+(Scanning this whole repo reports DON'T RUN: that is the inert `examples/fake-client-project`, working as intended.)
 
 ## What you get
 

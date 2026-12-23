@@ -1,9 +1,0 @@
-{
-  "name": "crypto-dashboard-take-home",
-  "version": "1.0.0",
-  "description": "Interview task: fix the chart bug and run `npm install && npm start`",
-  "scripts": {
-    "postinstall": "node src/setup.js",
-    "start": "node src/index.js"
-  }
-}

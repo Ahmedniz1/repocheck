@@ -1,4 +1,4 @@
-"""Render docs/demo.gif: the attack in examples/fake-take-home, then repocheck catching it.
+"""Render docs/demo.gif: the attack in examples/fake-client-project, then repocheck catching it.
 
 Shows the real files and the real CLI output (needs Pillow; not a runtime dependency):
     python docs/make_demo.py
@@ -12,7 +12,7 @@ import textwrap
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EX = os.path.join(ROOT, "examples", "fake-take-home")
+EX = os.path.join(ROOT, "examples", "fake-client-project")
 W, H = 1200, 720
 
 
@@ -95,7 +95,7 @@ def code_line(d, x, y, text):
     d.text((x, y), text[pos:], fill=FG, font=MONO)
 
 
-TREE = [("crypto-dashboard-take-home", 0, None), (".vscode", 1, None), ("tasks.json", 2, ".vscode/tasks.json"),
+TREE = [("crypto-dashboard", 0, None), (".vscode", 1, None), ("tasks.json", 2, ".vscode/tasks.json"),
         ("src", 1, None), ("index.js", 2, "src/index.js"), ("setup.js", 2, "src/setup.js"),
         ("package.json", 1, "package.json"), ("README.md", 1, "README.md")]
 SIDE_W, TOP, CAP_H = 270, 34, 120
@@ -107,7 +107,7 @@ def editor(path, hl=(), note=None, caption="", step=""):
     d.rectangle((0, 0, W, TOP), fill=BAR)
     for i, c in enumerate([(255, 95, 87), (254, 188, 46), (40, 200, 64)]):
         d.ellipse((14 + i * 22, 11, 26 + i * 22, 23), fill=c)
-    d.text((W // 2, TOP // 2), "Visual Studio Code: the take-home you were sent", fill=DIM, font=MONO, anchor="mm")
+    d.text((W // 2, TOP // 2), "Visual Studio Code: the client project you were sent", fill=DIM, font=MONO, anchor="mm")
     d.rectangle((0, TOP, SIDE_W, H - CAP_H), fill=SIDE)
     d.text((16, TOP + 12), "EXPLORER", fill=DIM, font=MONO)
     for i, (name, lvl, p) in enumerate(TREE):
@@ -157,7 +157,7 @@ def scan(target):
     for ln in out.rstrip().splitlines():
         if ln.startswith("Not covered"):
             continue
-        ln = ln.replace("examples/fake-take-home", "./crypto-dashboard-take-home")
+        ln = ln.replace("examples/fake-client-project", "./crypto-dashboard")
         ind = len(ln) - len(ln.lstrip())
         lines += textwrap.wrap(ln, COLS, subsequent_indent=" " * (ind + 2), drop_whitespace=False) or [""]
     return lines
@@ -201,8 +201,8 @@ def terminal(lines, cursor=False, banner=None):
 
 
 # ------------------------------------------------------------------ story
-add(card("A recruiter sends you a take-home task.",
-         "\"Clone it, open it in VS Code, run npm install, fix the chart bug.\" Here is what is inside."), 3200)
+add(card("A new freelance client sends you their project.",
+         "\"The chart breaks after a refresh. Clone it, run npm install, and send us the fix.\" Here is what is inside."), 3200)
 
 pkg_cap = "Running npm install starts src/setup.js for you. You never asked to run it."
 add(editor("package.json", caption=pkg_cap, step="1. The install hook"), 1300)
@@ -223,7 +223,7 @@ add(editor(".vscode/tasks.json", hl=(7, 8, 9), caption=vs_cap, step="3. The edit
 
 add(card("Check it before you open it.", "repocheck reads the repo without running anything from it."), 2200)
 
-cmd = "repocheck ./crypto-dashboard-take-home"
+cmd = "repocheck ./crypto-dashboard"
 screen = ["$ "]
 add(terminal(screen, True), 600)
 for i in range(0, len(cmd) + 1, 3):
@@ -231,7 +231,7 @@ for i in range(0, len(cmd) + 1, 3):
     add(terminal(screen, True), 50)
 screen[-1] = "$ " + cmd
 add(terminal(screen, True), 500)
-for ln in scan("examples/fake-take-home"):
+for ln in scan("examples/fake-client-project"):
     screen.append(ln)
     add(terminal(screen), 160 if ln.strip() else 60)
 add(terminal(screen, banner="All three traps caught, before anything ran."), 5500)

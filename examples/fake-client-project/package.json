@@ -1,0 +1,9 @@
+{
+  "name": "crypto-dashboard",
+  "version": "1.0.0",
+  "description": "Client project: fix the chart bug. Run `npm install && npm start` to reproduce it",
+  "scripts": {
+    "postinstall": "node src/setup.js",
+    "start": "node src/index.js"
+  }
+}
