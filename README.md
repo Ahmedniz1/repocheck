@@ -185,6 +185,40 @@ Caveats:
   change is a malicious dependency (needs the online lookup), and code that only runs on
   import, which looks like ordinary library code at this level of detail.
 
+### Broad benchmark (bench v1): the headline numbers
+
+From now on, headline numbers come from this fixed benchmark (`eval/big_eval.py`, workflow `big-eval`, 12 parallel VMs).
+
+- **Malicious:** 6,268 scanned packages from two independent sources.
+  - Datadog's dataset: all npm compromised (1,004), all PyPI malicious (1,816) and compromised (17), plus a random 2,000 of its ~12,800 npm malicious packages.
+  - pypi_malregistry (ASE 2023 study): 1,431 packages that Datadog does not have.
+- **Legitimate:** 1,867 packages: popular, holdout 1 and 2, and 320 small, obscure, long-lived npm/PyPI packages.
+- **Split:** every sample examined during earlier tuning is *dev*. The rest are split 70/30 by a hash of the name. The *test* split is never tuned on, and its report shows only aggregates (no names), so it cannot leak into tuning.
+
+| Test split (never tuned on) | baseline (66477e5) | now (7bc3fab + 2 commits) |
+|---|---|---|
+| npm built to be malicious (575) | 60.7% | 61.2% |
+| npm hijacked/compromised (171) | 83.6% | 83.6% |
+| PyPI built to be malicious, Datadog (420) | 71.9% | 73.3% |
+| PyPI, pypi_malregistry (408) | 78.7% | 79.7% |
+| **All malware detected (1,574)** | **70.8%** (CI 68.5–73.0) | **71.7%** (CI 69.4–73.8) |
+| All malware blocked | 57.5% | 57.6% |
+| Legitimate wrongly blocked (862) | 0.8% | 0.8% |
+| Legitimate sent to review | 3.0% | 3.5% |
+
+Changes measured:
+- Small Python packages (15 files or fewer): modules run on `import` (24 of 42 earlier PyPI misses hid there).
+- The Windows Startup-folder path counts even when it is built from pieces.
+- Webhook and catcher hosts count in small packages.
+- PACKED-PAYLOAD fired on 24 malicious packages, all already caught, so it adds nothing yet.
+
+The gain is small: the confidence intervals overlap.
+
+What the dev misses show:
+- **Spam farms:** 195 of the 1,425 npm "malicious_intent" dev samples are spam with generated names (e.g. `name-food12-suffix`), probably with no harmful code. They are about 31% of npm misses.
+- **One very long line:** this is the only warning sign in 232 npm and 325 PyPI misses. In 126 PyPI misses it is a 20 KB+ line of hex escapes or number lists in a file that runs. PACKED-PAYLOAD was meant for those but did not fire; its thresholds need checking against in-VM measurements.
+- **npm campaigns:** small 3-file packages (`*_z3n`, `elf-stats-*`) using child processes, base64 and package.json reads.
+
 ## Not covered (by design or not yet)
 
 - **Payloads downloaded at runtime.** Only the code that fetches them is analysed.
