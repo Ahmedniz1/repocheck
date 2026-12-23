@@ -222,6 +222,10 @@ The baseline and current intervals no longer overlap. The whole gain is from PyP
 
 What the dev misses show:
 - **Spam farms:** 195 of the 1,425 npm "malicious_intent" dev samples are spam with generated names (e.g. `name-food12-suffix`), probably with no harmful code. They are about 31% of npm misses.
+- **npm rules added after this run (dev only, not yet test-measured):** install hooks that contact a bare public IP
+  or run inline code against a callback host (SH-RAW-IP, SH-EXFIL-HOST), and small packages whose running file starts
+  programs and hard-codes a public IP (CHILD-IP, public DNS resolvers excluded). They turn 23 of 30 targeted dev misses
+  into reviews (+~1.5 points on npm dev) with 0 hits on popular, holdout and small legitimate packages scanned locally.
 - **One very long line (npm):** the only warning sign in 232 npm misses; only about 80 of them are in a file that runs.
 - **npm campaigns:** small 3-file packages (`*_z3n`, `elf-stats-*`) using child processes, base64 and package.json reads.
 
