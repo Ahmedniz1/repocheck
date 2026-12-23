@@ -83,8 +83,8 @@ together in a file that runs.
 ## Testing without real malware
 
 `tests/fixtures.py` holds the test repos **in memory**, as text that is never executed:
-- 34 inert reproductions of documented techniques
-- 25 legitimate look-alikes
+- 42 inert reproductions of documented techniques
+- 33 legitimate look-alikes
 - 3 known evasions
 
 All URLs use the reserved `.invalid` TLD or documentation-only IP ranges, and every encoded payload
@@ -146,20 +146,22 @@ pattern is worth detecting. Keep fixtures in memory.
 467 randomly sampled real malicious npm/PyPI packages per seed, plus the latest release of 349
 popular legitimate packages:
 
-| | v0.1 (seed 1) | false-alarm tuning (seed 2) | + install-recon rules (fresh seed 3) | + install-hook rule (seed 3) |
-|---|---|---|---|---|
-| Malicious detected (block or review) | 44.8% | 46.0% | 57.4% | **63.0%** |
-| Malicious blocked | 33.4% | 34.0% | 41.3% | 45.6% |
+| | v0.1 (seed 1) | false-alarm tuning (seed 2) | + install-recon rules (fresh seed 3) | + install-hook rule (seed 3) | + big files run by hooks (seed 3) |
+|---|---|---|---|---|---|
+| Malicious detected (block or review) | 44.8% | 46.0% | 57.4% | 63.0% | **69.2%** |
+| Malicious blocked | 33.4% | 34.0% | 41.3% | 45.6% | 51.0% |
 
 False alarms, measured two ways:
 
-| Legitimate packages | Tuning set (349, rules were adjusted on these) | **Holdout (342, never tuned on)** |
-|---|---|---|
-| Blocked | 0 | **8 (2.3%)** |
-| Any warning (block or review) | 14 (4.0%) | **31 (9.1%)** |
+| Legitimate packages | Tuning set (349) | Holdout 1 (342) | **Holdout 2 (549, never tuned on)** |
+|---|---|---|---|
+| Blocked | 0 | 0 (was 8 before it was used for tuning) | **7 (1.3%, 95% CI 0.6-2.6%)** |
+| Any warning (block or review) | 14 (4.0%) | 29 (8.5%) | **26 (4.7%)** |
 
-**The holdout is the honest number.** The 8 false blocks are tools whose normal job looks
-like malware: service/cron managers (pm2, ansible-core, salt; PERSISTENCE), module loaders
+**Holdout 2 is the honest number.** Its 7 false blocks (scons, litellm, trl, hyperopt,
+versioneer, figlet, @builder.io/qwik) have not been tuned on. Holdout 1 first showed
+8 false blocks (2.3%, 9.1% any warning); those were fixed, so it now counts as tuning data.
+Its 8 were tools whose normal job looks like malware: service/cron managers (pm2, ansible-core, salt; PERSISTENCE), module loaders
 (monaco-editor, webdriverio; LOADER/DECODE-EXEC), job storage (apscheduler; pickle of
 decoded data), and direction-changing Unicode kept as data (bandit, keyboard). None of them
 is in a file that runs automatically.
@@ -174,10 +176,14 @@ which API families and install-hook command words appear, never the code).
 
 Caveats:
 - These are registry packages, not "clone and run" repos.
-- What is still missed (about 37%): compromised releases of real libraries, where a small
-  injected payload sits inside a lot of legitimate code (npm compromised: 59%, PyPI
-  compromised: 5/17); and code that only runs on import, which looks like ordinary library
-  code at this level of detail.
+- Files over 2 MB used to be skipped, so a postinstall running a 3-10 MB worm bundle
+  (Shai-Hulud) went unseen. Big files that an install hook runs are now read in full:
+  29 more samples caught on seed 3 (npm compromised 58.7% to 78.0%), no new false alarms.
+  Most of the 29 are the same worm bundle, so this is one family, not 29 techniques.
+- What is still missed (about 31%): compromised releases where a small injected payload
+  sits inside a lot of legitimate code (PyPI compromised: 5/17), packages whose only
+  change is a malicious dependency (needs the online lookup), and code that only runs on
+  import, which looks like ordinary library code at this level of detail.
 
 ## Not covered (by design or not yet)
 
