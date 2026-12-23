@@ -41,7 +41,8 @@ SHELL_RULES = [
      re.compile(r"base64\s+(-d|--decode|-D)\b[^\n]*\|\s*(sh|bash|zsh|python3?|node|perl)\b|"
                 r"\becho\s+[\"']?[A-Za-z0-9+/=]{40,}[\"']?\s*\|\s*base64\s+(-d|--decode|-D)", _I)),
     ("SH-INLINE-NET", "Runs inline code that talks to the network",
-     re.compile(r"\b(node|bun|deno)\s+(-e|--eval|-p)\b[^\n]*(https?://|fetch\(|require\([\"']https?)|"
+     re.compile(r"\b(node|bun|deno)\s+(-e|--eval|-p)\b[^\n]*(fetch\(|require\([\"'](?:node:)?(?:https?|net|dns)[\"']|"
+                r"https?://[^\n]*(child_process|\bexec|spawn|eval\(|Function\(|\.get\(|request\())|"
                 r"\bpython3?\s+-c\b[^\n]*(urllib|requests|http\.client|socket)", _I)),
     ("SH-REVERSE-SHELL", "Opens a reverse shell (gives a remote machine control of this one)",
      re.compile(r"/dev/tcp/\S+/\d+|\bnc(at)?\s+[^\n]*\s-(e|c)\s|\bsocat\b[^\n]*exec:", _I)),
@@ -214,6 +215,11 @@ _ASSET_LIT = re.compile(r"\.(?:svg|woff2?|ttf|otf|eot|png|jpe?g|gif|ico|webp|bmp
 
 
 PROXIMITY_TRAITS = {"net", "dyn_exec", "decode", "asset_read", "env_dump"}
+# a bare "new Script(...)" is vm.Script only where the file imports vm (bitcoin libraries have their own Script class)
+_VM_IMPORT = re.compile(r"[\"'](?:node:)?vm[\"']")
+JS_TRAITS_NOVM = dict(JS_TRAITS, dyn_exec=re.compile(JS_TRAITS["dyn_exec"].pattern.replace(
+    r"new\s+(?:vm\s*\.\s*)?Script", r"new\s+vm\s*\.\s*Script")))
+assert JS_TRAITS_NOVM["dyn_exec"].pattern != JS_TRAITS["dyn_exec"].pattern
 
 
 def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tuple[int, int, str]]]]:
@@ -222,6 +228,7 @@ def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tu
     pos: dict[str, list[tuple[int, int, str]]] = {k: [] for k in PROXIMITY_TRAITS}
     reads: list[tuple[int, int, str]] = []
     offset = 0
+    trait_rx = JS_TRAITS if _VM_IMPORT.search(text) else JS_TRAITS_NOVM
     for i, raw in enumerate(text.splitlines(True), 1):
         line_off = offset
         offset += len(raw)
@@ -235,7 +242,7 @@ def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tu
         elif stripped.startswith(("//", "* ", "/*")):
             continue  # comment-only line: never executes
         line = normalize_js_line(raw.rstrip("\r\n"))
-        for name, rx in JS_TRAITS.items():
+        for name, rx in trait_rx.items():
             if name in PROXIMITY_TRAITS:
                 for m in rx.finditer(line):
                     if len(pos[name]) < 300:
@@ -264,6 +271,27 @@ def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tu
 # ============================================================ generic (any text)
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 _BIDI_DATA = re.compile("([\"'])[\u202a-\u202e\u2066-\u2069]{1,2}\\1")
+_RTL = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+_FMT = set("\u00ad\u061c\u200b\u200c\u200d\u200e\u200f\u2027\u2028\u2029\u202a\u202b\u202c\u202d\u202e"
+           "\u2060\u2061\u2062\u2063\u2064\u2066\u2067\u2068\u2069\ufeff-")
+
+
+def _bidi_hit(text: str) -> tuple[int, str] | None:
+    """First direction mark that could disguise code. Marks that are a whole string literal (key tables), that
+    wrap Arabic/Hebrew text (country names), or that sit in a list of format characters inside [...] (regex
+    classes that strip them) are data."""
+    t = _BIDI_DATA.sub(lambda m: " " * len(m.group()), text)
+    for m in _BIDI.finditer(t):
+        i = m.start()
+        if _RTL.search(t, max(0, i - 4), i + 5):
+            continue
+        ls = t.rfind("\n", 0, i) + 1
+        le = t.find("\n", i)
+        le = len(t) if le == -1 else le
+        if (t[i - 1:i] in _FMT or t[i + 1:i + 2] in _FMT) and "[" in t[ls:i] and "]" in t[i:le]:
+            continue
+        return text.count("\n", 0, i) + 1, snippet(text[ls:le], i - ls)
+    return None
 # Variation selectors / tag characters / Hangul fillers: what invisible-payload attacks use. Zero-width
 # spaces and joiners are left to the weak "zero_width" trait: frameworks use them as markers.
 _INVISIBLE_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef\U000e0000-\U000e007f\u3164\uffa0\u115f\u1160]{8,}")
@@ -394,7 +422,7 @@ def analyze_text(text: str, is_code: bool, is_python: bool = False) -> tuple[dic
     if is_code:
         put("padding", _padding_hit(text))
         # a direction mark that is the whole of a string literal is data (key-name/Unicode tables), not a disguise
-        put("bidi", _first(_BIDI, _BIDI_DATA.sub("", text)) and _first(_BIDI, text))
+        put("bidi", _bidi_hit(text))
         put("invisible", _first(_INVISIBLE_RUN, text))
         if "invisible" not in t:
             put("zero_width", _first(_ZERO_WIDTH, text))

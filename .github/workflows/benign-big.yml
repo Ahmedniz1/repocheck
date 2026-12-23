@@ -20,8 +20,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Pick packages (metadata only)
-        run: python eval/benign_big.py --pick picked.json --out "$RUNNER_TEMP/pick"
+      - name: Pick packages (metadata only; reuses the committed list so reruns compare like with like)
+        run: |
+          if [ -f eval/benign_picked.json ]; then cp eval/benign_picked.json picked.json
+          else python eval/benign_big.py --pick picked.json --out "$RUNNER_TEMP/pick"; fi
       - uses: actions/upload-artifact@v4
         with:
           name: benign-picked

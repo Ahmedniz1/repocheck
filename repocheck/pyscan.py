@@ -22,6 +22,18 @@ def _has_blob(node) -> bool:
                for n in ast.walk(node))
 
 
+_OFFICIAL_BOOTSTRAP = re.compile(r"https?://(?:bootstrap\.pypa\.io|downloads\.buildout\.org|peak\.telecommunity\.com)/[\w./-]*$")
+
+
+def _official_bootstrap(arg) -> bool:
+    """exec(urlopen('<official setuptools/buildout bootstrap URL>').read()): every URL is a fixed official one and
+    no variable feeds the call."""
+    urls = [n.value for n in ast.walk(arg) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    funcs = {id(n.func) for n in ast.walk(arg) if isinstance(n, ast.Call)}
+    names = [n for n in ast.walk(arg) if isinstance(n, ast.Name) and id(n) not in funcs]
+    return bool(urls) and not names and all(_OFFICIAL_BOOTSTRAP.match(u) for u in urls)
+
+
 DESERIALIZE = {"pickle.loads", "marshal.loads", "cPickle.loads", "dill.loads", "cloudpickle.loads"}
 DECODE_EXACT = {"bytes.fromhex", "bytearray.fromhex", "codecs.decode", "marshal.loads"}
 DECODE_LEAF = ("b64decode", "b32decode", "b85decode", "a85decode", "decodebytes", "unhexlify", "a2b_base64",
@@ -249,7 +261,14 @@ def analyze_python(path: str, text: str) -> tuple[dict[str, tuple[int, str]], li
             if isinstance(arg, ast.Constant):
                 continue
             k = _taint(arg, ctx)
-            if "net" in k:
+            if "net" in k and _official_bootstrap(arg):
+                put("dyn_exec", ln)  # old buildout/setuptools bootstrap.py: exec(urlopen('https://bootstrap.pypa.io/…'))
+                continue
+            if "net" in k and base in DESERIALIZE and base != "marshal.loads":
+                findings.append(Finding("PY-LOADER", REVIEW, path, ln,
+                                        f"Unpickles data downloaded from the internet with {base}() (runs code if the "
+                                        "server is hostile; data tools do this to fetch models or tables)", ev(ln), "taint"))
+            elif "net" in k:
                 findings.append(Finding("PY-LOADER", BLOCK, path, ln,
                                         f"Passes data downloaded from the internet into {base}() (runs it as code)", ev(ln), "taint"))
             elif "decode" in k and (base not in DESERIALIZE or "net" in k or _has_blob(arg)):

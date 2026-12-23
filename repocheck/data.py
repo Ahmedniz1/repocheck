@@ -21,7 +21,7 @@ LOW_TRUST_DIR_RE = re.compile(r"(^|/)(tests?|__tests__|spec|specs|fixtures?|__fi
 BUILD_OUTPUT_RE = re.compile(r"(^|/)(dist|build|out|vendor|vendors|third[_-]?party|lib/vendor|static/js|"
                              r"public/(js|vendor|assets)|assets/vendor|\.output|compiled|static|assets|_node-chunks|chunks|prebuilds|"
                              r"_cjs|_esm|umd|labextension)(/|$)|\.min\.(js|css)$|\.bundle\.js$|"
-                             r"-bundle\.js$|\.chunk\.js$", re.I)
+                             r"-bundle\.js$|\.chunk\.js$|\.packed\.js$|(^|/)platforms/(android|ios|browser|electron)/", re.I)
 
 # Files that JS tooling loads (and therefore executes) on dev/build/lint/test.
 FRAMEWORK_CONFIG_RE = re.compile(

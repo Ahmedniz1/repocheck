@@ -212,6 +212,11 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                 why = "nothing in this project runs this file; module loaders also fetch and evaluate code"
             elif unix_service and ctx != "auto":
                 why = "service/cron/launchd management outside an install hook; admin tools do this legitimately"
+            elif FAMILY.get(c.rule, c.rule) == "PERSISTENCE" and ctx not in ("auto", "run") \
+                    and re.search(r"schtasks|ScheduledTask", c.evidence or "", re.I):
+                why = "nothing in this project runs this file; provisioning scripts and admin tools schedule tasks"
+            elif c.rule == "OBFUSCATED" and kind == "config" and not ctx:
+                why = "inside a template/data file that nothing here runs"
             elif c.rule in LOADER_SHAPES and in_build and ctx == "run":
                 why = "inside bundled build output; module loaders do this legitimately"
             elif c.rule == "BIDI-UNICODE" and ctx not in ("auto", "run") and _ABOUT_BIDI.search(text):
