@@ -177,6 +177,47 @@ From now on, headline numbers come from this fixed benchmark (`eval/big_eval.py`
 
 Dev split (4,694 malicious, 1,005 legitimate): 71.5% → 75.3% detected; 0 legitimate blocked; reviews 4.5% → 4.8%.
 
+### Random legitimate packages and the second-opinion model (Dec 2026)
+
+**15,000 random legitimate packages** (`eval/benign_big.py`, list in `eval/benign_picked.json`):
+- uniform picks from all npm (4.8M) and PyPI (976k) names: 9,000 npm and 6,000 PyPI;
+- each first published before 2025-06, with 2 or more releases, not deprecated, 5 MB or less, and no OSV
+  malware report;
+- tea.xyz spam dropped; 14,980 scanned, with the same 70/30 split.
+
+The first scan wrongly blocked 0.4% (dev 38) and 0.3% (test 14). Fixing the clear rule mistakes halved that
+to 0.2% (dev 19, test 11), with no loss of malware detection. The fixes:
+- direction marks around Arabic/Hebrew text or inside regex classes are data;
+- `new Script()` counts as code execution only when `vm` is imported;
+- `node -e` with only a URL is not network code;
+- unpickling downloaded data is a review, not a block;
+- running the official `bootstrap.pypa.io` script is not a loader;
+- scheduled tasks, and obfuscation in templates, are reviews when nothing runs the file.
+
+**Second-opinion model** (`repocheck/ml.py`, trained by `eval/train_model.py`):
+- logistic regression over code-free features (`repocheck/featurize.py`);
+- used only when the rules call a package safe and it has code or an install hook;
+- trained on dev rows only;
+- identical feature vectors form a group, groups never straddle cross-validation folds, and each group's
+  weight is shared by its members;
+- threshold fixed by 5-fold out-of-fold scores at 0.5% extra reviews of dev legitimate packages.
+
+Cross-validation on dev: 144 of 459 distinct rules-missed malware shapes are now reviewed.
+
+| Test split | rules only | rules + model |
+|---|---|---|
+| npm built to be malicious (575) | 63.3% | 68.3% |
+| npm hijacked/compromised (171) | 83.6% | 91.8% |
+| PyPI, Datadog (420) | 76.4% | 84.8% |
+| PyPI, pypi_malregistry (408) | 90.4% | 91.9% |
+| **All malware detected (1,574)** | **76.0%** | **81.4%** (CI 79.4–83.2) |
+| All malware blocked | 57.6% | 57.6% (the model never blocks) |
+| Hand-picked legitimate sent to review (862) | 3.6% | 4.6% |
+| Random legitimate sent to review (4,545) | 1.9% | 2.5% |
+
+"Rules only" includes the npm raw-IP rules (SH-RAW-IP, SH-EXFIL-HOST, CHILD-IP), first measured on test here: npm
+built-to-be-malicious went from 61.2% to 63.3%.
+
 Changes measured:
 - Small Python packages (15 files or fewer): modules run on `import` (24 of 42 earlier PyPI misses hid there).
 - The Windows Startup-folder path counts even when it is built from pieces.

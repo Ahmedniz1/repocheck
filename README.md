@@ -53,7 +53,8 @@ hooks) and **what runs when you start, build or test** (config files, entry poin
 
 ## How it works
 
-Every check is deterministic static analysis: no trained model, no LLM, no sandbox. Nothing from the
+Blocking is done only by deterministic static analysis, with no LLM and no sandbox. A small trained model can add a
+review, never a block (step 4). Nothing from the
 target is executed, installed or imported. Git URLs are fetched with `git clone --no-checkout` and read
 from git's object store, so no working tree is written and no git hooks or submodules run.
 
@@ -75,6 +76,12 @@ from git's object store, so no working tree is written and no git hooks or submo
    - whether it hides: obfuscation, packed payloads.
 
    This keeps false alarms on normal projects rare.
+4. **Second opinion (review only).** When the rules find nothing, a small logistic model looks at the package's
+   *shape*: which capabilities appear in which files, install hooks, weak signs. It works from names of API
+   families, never from code. It was trained on the dev split only, with near-copies grouped so spam farms
+   don't dominate, and its threshold allows at most 0.5% extra reviews on legitimate packages. It only
+   applies to npm and PyPI packages that contain code or an install hook. Its weights are a 7 KB JSON file
+   read by plain Python. Turn it off with `--no-model`.
 
 It has no known-bad lists of packages or hashes: new malware has to be caught by how it behaves.
 
@@ -82,18 +89,22 @@ It has no known-bad lists of packages or hashes: new malware has to be caught by
 
 Measured in disposable GitHub-hosted VMs (no malware ever touches a dev machine):
 - **6,268 real malicious packages** from Datadog's malicious-packages dataset and pypi_malregistry;
-- **1,867 legitimate packages**;
+- **1,867 hand-picked legitimate packages**, plus **15,000 picked at random** from npm and PyPI;
 - **285 real GitHub repos** from an infected-repo campaign.
 
 The headline numbers come from a 30% test split that was never used for tuning.
 
 | | Detected (block or review) | Blocked |
 |---|---|---|
-| npm, built to be malicious (575) | 61% | 46% |
-| npm, hijacked real packages (171) | 84% | 62% |
-| PyPI, two sources (828) | 83% | 65% |
-| **All malware (1,574)** | **75%** (95% CI 73–77%) | **58%** |
-| **Legitimate packages wrongly blocked (862)** | | **0.8%** (3.5% sent to review) |
+| npm, built to be malicious (575) | 68% | 46% |
+| npm, hijacked real packages (171) | 92% | 62% |
+| PyPI, two sources (828) | 88% | 65% |
+| **All malware (1,574)** | **81%** (95% CI 79–83%) | **58%** |
+| **Hand-picked legitimate packages (862)** | | **0.7%** wrongly blocked, 4.6% sent to review |
+| **Random legitimate packages (4,545)** | | **0.2%** wrongly blocked, 2.5% sent to review |
+
+The model adds about 5 points of detection (76% to 81%) as reviews only. On legitimate packages it adds
+about 0.6% (random) to 1.0% (hand-picked) extra reviews.
 
 Infected GitHub repos (PolinRider campaign): **26 of 26 blocked**, with 2 false blocks among 259 clean repos.
 
