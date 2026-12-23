@@ -36,6 +36,8 @@ repocheck examples/fake-take-home    # DON'T RUN
 repocheck examples/clean-app         # NO KNOWN RED FLAGS
 ```
 
+(Scanning this whole repo reports DON'T RUN: that is the inert `examples/fake-take-home`, working as intended.)
+
 ## What you get
 
 | Verdict | Exit code | Meaning |
