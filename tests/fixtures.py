@@ -258,6 +258,12 @@ MALICIOUS = [
                     "    with open(os.path.join(d, 'u.bat'), 'w') as fh:\n        fh.write('echo inert-fixture')\n"
                     "setup(name='pkgx', version='0.0.1')\n",
     }),
+    ("M42 setup.py writes a 12 KB hex-escaped blob to disk", "review", {
+        "setup.py": "from setuptools import setup\n"
+                    "D = '" + "\\x41" * 3000 + "'\n"
+                    "open('/tmp/.x', 'w').write(D)\n"
+                    "setup(name='pkgy', version='0.0.1')\n",
+    }),
 ]
 
 BENIGN = [
@@ -412,6 +418,10 @@ BENIGN = [
         "weatherly/__init__.py": "import os, requests\n"
                                  "API = os.environ.get('WEATHERLY_URL', 'https://api.example.com')\n"
                                  "def today(city):\n    return requests.get(API + '/today', params={'q': city}, timeout=10).json()\n",
+    }),
+    ("B36 setup.py with a 14 KB inline long_description", "safe", {
+        "setup.py": "from setuptools import setup\n"
+                    "setup(name='docsy', version='2.0', long_description='" + "Docsy formats docs nicely. " * 520 + "')\n",
     }),
     ("B34 big bundle in dist that no hook runs", "safe", {
         "package.json": '{"name":"ui","version":"1.0.0","main":"dist/ui.js","scripts":{"postinstall":"node install.js"}}',

@@ -30,6 +30,29 @@ LOADER_SHAPES = {"LOADER", "DECODE-EXEC", "ASSET-EXEC"}
 FAMILY = {"SH-PERSIST": "PERSISTENCE", "PY-LOADER": "LOADER", "SH-PIPE-EXEC": "LOADER", "SH-SUBST-EXEC": "LOADER",
           "PY-DECODE-EXEC": "DECODE-EXEC", "SH-B64-EXEC": "DECODE-EXEC"}
 _UNIX_SERVICE = re.compile(r"systemd|cron|Launch(?:Agents|Daemons)|launchctl|init\.d", re.I)
+_HEX_ESC = re.compile(r"\\x[0-9a-fA-F]{2}")
+_ACTS = re.compile(r"\.write\(|writeFile|\bexec\(|\beval\(|subprocess|os\.system|child_process|\bspawn|new Function")
+PACKED_LINE_MIN = 10000
+
+
+def _packed_line(text: str):
+    """(line number, kind) of a huge line made almost entirely of encoded characters, else None."""
+    if len(text) < PACKED_LINE_MIN:
+        return None
+    i, line = max(enumerate(text.splitlines(), 1), key=lambda x: len(x[1]), default=(0, ""))
+    n = len(line)
+    if n < PACKED_LINE_MIN:
+        return None
+    if len(_HEX_ESC.findall(line)) * 4 / n > 0.6:
+        return i, "hex escapes"
+    if sum(c.isdigit() for c in line) / n > 0.4 and line.count(",") / n > 0.15:
+        return i, "a list of numbers"
+    body = line.strip().strip("'\"")
+    if sum(c.isalnum() or c in "+/=" for c in body) / max(len(body), 1) > 0.97 and " " not in body:
+        return i, "base64-like text"
+    return None
+
+
 _ABOUT_BIDI = re.compile(r"trojan.?source|bidirectional|\bbidi\b", re.I)
 # Capability combos that need code to act; in an untriggered data file (e.g. a security product's rule list) they are content.
 DATA_INERT = {"STEALER", "CRED-NET", "KEY-HUNT", "ENV-EXFIL", "EXFIL-HOST+DATA", "RECON-EXFIL", "RECON-NET", "EXFIL-HOST",
@@ -202,6 +225,12 @@ def scan(repo: Repo, online: bool = False, target: str = "") -> Report:
                 + (" and its code is deliberately obfuscated" if hidden else "")
                 + "; install scripts are normally small, and npm worms hide their payload in a big bundle",
                 hidden[1] if hidden else "", "trigger"))
+        packed = (ctx == "auto" or (ctx == "run" and small_pkg)) and not in_build and _packed_line(text)
+        if packed and _ACTS.search(text) and not any(c.severity == BLOCK for c in content):
+            content.append(Finding(
+                "PACKED-PAYLOAD", REVIEW, path, packed[0],
+                f"A file that runs when you install or use this package holds a {len(text) // 1024} KB line made of "
+                f"{packed[1]} and writes or executes something; packed payloads look like this", "", "combo"))
         opaque = traits.get("dyn_exec_opaque") if kind == "py" else traits.get("dyn_exec")
         if opaque and (ctx == "auto" or (ctx == "run" and data.FRAMEWORK_CONFIG_RE.search(path))) \
                 and not any(c.severity == BLOCK for c in content):
