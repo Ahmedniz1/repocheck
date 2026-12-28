@@ -192,10 +192,10 @@ JS_TRAITS = {
         # spelling-independent: what any runtime-built function needs, not how Function is reached
         r"[(\[]\s*[\"'`]require[\"'`]\s*,\s*(?![\"'`\s])|\)\s*\(\s*require\s*\)|"
         r"[}\])]\s*\)?\s*(?:\.\s*[\w$]+\s*)?\.\s*constructor\s*\(\s*(?![)\s])|"
-        r"\bReflect\s*\.\s*(?:construct|apply)\s*\(\s*(?:Function|eval)\b|\bFunction\s*\.\s*(?:bind|call|apply)\s*\(|"
+        r"\bReflect\s*\.\s*(?:construct|apply)\s*\(\s*(?:Function|eval)\b|\bFunction\s*\.\s*(?:bind|call|apply)\s*\(\s*[\w$]+\s*,\s*[\"'`]require|"
         r"(?<![=!<>])=\s*(?:globalThis\.|window\.|global\.)?Function\s*(?:;|$)|"
         r"\[\s*(?:String\s*\.\s*fromCharCode|atob|Buffer\s*\.\s*from)\s*\([^\]]*\]\s*\(|"
-        r"\bvm[\"'`]\s*\)\s*\.\s*(?:runIn\w*Context|compileFunction)\s*\(|"
+        r"\bvm[\"'`]\s*\)\s*\.\s*(?:runIn\w*Context|compileFunction)\s*\(\s*(?=[^\"'`)\s])|"
         r"\[\s*[\"']constructor[\"']\s*\]\s*\(|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(\s*(?![\"'`)\s])|"
         r"new\s+(?:vm\s*\.\s*)?Script\s*\(\s*(?![\"'`)\s])|(?:\bmodule|\bModule(?:\.prototype)?|\bmod|\bm)\s*\.\s*_compile\s*\(|"
         r"(?:require|import)\s*\(\s*[\"'`]data:|new\s+Worker\s*\([^)]*eval\s*:\s*true"),
@@ -296,12 +296,15 @@ def js_net_to_exec(text: str) -> tuple[int, str, str] | None:
         tainted |= {m.group(1) for m in _NET_DERIVE.finditer(text) if m.group(2) in tainted}
     t = "(?:" + "|".join(sorted(map(re.escape, tainted))) + r")\b"
     arg = r"[^;\n]*?(?<![\w$.])" + t  # anywhere in the call's arguments, also wrapped (Buffer.from(code, …))
-    sinks = [(re.compile(r"\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|fork)\s*\(" + arg),
+    # a bare call, or a call on child_process / a cp-like name; never regex.exec() or db.exec()
+    recv = r"(?:(?<![\w$.])|(?:child_process[\"'`]\s*\)|\b(?:cp|child_process|childProcess|child|proc|shell))\s*\.\s*)"
+    sinks = [(re.compile(recv + r"(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|fork)\s*\(" + arg),
               "runs it as a shell command or program")]
     if _DYN_REQUIRE.search(text):
         sinks.append((re.compile(r"\bwriteFile(?:Sync)?\s*\([^,\n]+," + arg), "writes it to a file that is then require()d"))
+    readable = "\n".join(ln for ln in text.splitlines() if len(ln) <= 500)  # minified lines: one-letter names collide
     for rx, what in sinks:
-        m = rx.search(text)
+        m = rx.search(readable)
         if m:
             ln, ev = _first(re.compile(re.escape(m.group(0))), text)
             return ln, what, ev
