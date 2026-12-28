@@ -188,7 +188,14 @@ JS_TRAITS = {
         r"(?<![\w$.])eval\s*\(\s*(?![\"'`)\s])|(?<![\w$.])eval\s*\(\s*`[^`]*\$\{|[(,]\s*eval\s*\)|[=:]\s*(?:globalThis\.|window\.|global\.)?eval\s*[;,)}\n]|"
         r"(?:global|globalThis|window|self|this)\s*\[\s*[\"']eval[\"']\s*\]\s*\(|"
         r"(?<![\w$.:])Function\s*\(\s*(?:[\"'][^\"'\n]*[\"']\s*,\s*)*(?![\"'`)\s])|constructor\W{0,4}constructor\s*\(|"
-        r"\bFunction\s*\.\s*constructor\b|\bnew\s*\(\s*\w+\s*\.\s*constructor\s*\)\s*\(|"
+        r"\bFunction(?:\s*\.\s*prototype)?\s*\.\s*constructor\b|\bnew\s*\(\s*\w+\s*\.\s*constructor\s*\)\s*\(|"
+        # spelling-independent: what any runtime-built function needs, not how Function is reached
+        r"[(\[]\s*[\"'`]require[\"'`]\s*,\s*(?![\"'`\s])|\)\s*\(\s*require\s*\)|"
+        r"[}\])]\s*\)?\s*(?:\.\s*[\w$]+\s*)?\.\s*constructor\s*\(\s*(?![)\s])|"
+        r"\bReflect\s*\.\s*(?:construct|apply)\s*\(\s*(?:Function|eval)\b|\bFunction\s*\.\s*(?:bind|call|apply)\s*\(|"
+        r"(?<![=!<>])=\s*(?:globalThis\.|window\.|global\.)?Function\s*(?:;|$)|"
+        r"\[\s*(?:String\s*\.\s*fromCharCode|atob|Buffer\s*\.\s*from)\s*\([^\]]*\]\s*\(|"
+        r"\bvm[\"'`]\s*\)\s*\.\s*(?:runIn\w*Context|compileFunction)\s*\(|"
         r"\[\s*[\"']constructor[\"']\s*\]\s*\(|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(\s*(?![\"'`)\s])|"
         r"new\s+(?:vm\s*\.\s*)?Script\s*\(\s*(?![\"'`)\s])|(?:\bmodule|\bModule(?:\.prototype)?|\bmod|\bm)\s*\.\s*_compile\s*\(|"
         r"(?:require|import)\s*\(\s*[\"'`]data:|new\s+Worker\s*\([^)]*eval\s*:\s*true"),
@@ -267,6 +274,38 @@ def analyze_js(text: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tu
     if "chmod_exec" in traits and "proc_exec" not in traits:
         del traits["chmod_exec"]
     return traits, pos
+
+
+# ---- Rule 2: a network response that reaches a shell or gets written to disk and require()d
+_NET_ASSIGN = re.compile(r"(?:const|let|var)\s+(\{[^}=]*\}|[\w$]+)\s*=\s*\(?\s*await\s+[^;\n]*?"
+                         r"\b(?:fetch|get|post|request|axios|got|needle|superagent)\s*[.(]")
+_NET_DERIVE = re.compile(r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?([\w$]+)\s*"
+                         r"(?:\.\s*(?:data|body)\b[\w$.]*|\.\s*(?:text|json|buffer|arrayBuffer)\s*\(\s*\))")
+_DYN_REQUIRE = re.compile(r"\brequire\s*\(\s*[\w$.]+\s*\)")
+
+
+def js_net_to_exec(text: str) -> tuple[int, str, str] | None:
+    """(line, what, evidence) when data from a network response is run as a shell command, or written to a file
+    that is then require()d. Follows simple assignments only (const code = res.data.x)."""
+    tainted = set()
+    for m in _NET_ASSIGN.finditer(text):  # const res = await get(…) / const { data } = … / const c = (await …).data
+        tainted |= set(re.findall(r"[\w$]+", m.group(1).split(":")[-1] if m.group(1).startswith("{") else m.group(1)))
+    if not tainted:
+        return None
+    for _ in range(3):
+        tainted |= {m.group(1) for m in _NET_DERIVE.finditer(text) if m.group(2) in tainted}
+    t = "(?:" + "|".join(sorted(map(re.escape, tainted))) + r")\b"
+    arg = r"[^;\n]*?(?<![\w$.])" + t  # anywhere in the call's arguments, also wrapped (Buffer.from(code, …))
+    sinks = [(re.compile(r"\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|fork)\s*\(" + arg),
+              "runs it as a shell command or program")]
+    if _DYN_REQUIRE.search(text):
+        sinks.append((re.compile(r"\bwriteFile(?:Sync)?\s*\([^,\n]+," + arg), "writes it to a file that is then require()d"))
+    for rx, what in sinks:
+        m = rx.search(text)
+        if m:
+            ln, ev = _first(re.compile(re.escape(m.group(0))), text)
+            return ln, what, ev
+    return None
 
 
 # ============================================================ generic (any text)

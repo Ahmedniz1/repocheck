@@ -10,7 +10,7 @@ from . import data, deps
 from .fetch import MAX_FILE_BYTES, Repo
 from .model import BLOCK, RANK, REVIEW, SIGNAL, Finding, downgrade
 from .pyscan import analyze_python
-from .rules import WEAK_STRONGER, analyze_command, analyze_js, analyze_text, combine
+from .rules import WEAK_STRONGER, analyze_command, analyze_js, analyze_text, combine, js_net_to_exec
 from .triggers import CODEISH, Inventory
 
 LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock", "Pipfile.lock",
@@ -252,6 +252,13 @@ def scan(repo: Repo, online: bool = False, target: str = "", use_model: bool = T
                     "CHILD-IP", REVIEW, path, _line_of(text, ip),
                     f"A file that runs when you install or use this small package starts programs and hard-codes the "
                     f"address {ip}; remote shells and droppers look like this", "", "combo"))
+        if kind == "js" and not in_build:
+            hit = js_net_to_exec(text)
+            if hit:
+                sev = BLOCK if ctx in ("auto", "run") else REVIEW
+                content.append(Finding("NET-TO-EXEC", sev, path, hit[0],
+                                       f"Takes data from a network response and {hit[1]}: downloads and executes code",
+                                       hit[2], "taint"))
         opaque = traits.get("dyn_exec_opaque") if kind == "py" else traits.get("dyn_exec")
         if opaque and (ctx == "auto" or (ctx == "run" and data.FRAMEWORK_CONFIG_RE.search(path))) \
                 and not any(c.severity == BLOCK for c in content):
