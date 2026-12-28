@@ -257,3 +257,23 @@ What the dev misses show:
 3. Optional LLM explainer for flagged lines only. Strip comments first, treat a refusal as
    suspicious, and never let it clear a rule hit.
 4. Optional one-command sandbox run with no credentials present.
+
+### Evasion set: unseen spellings of "run downloaded code" (Dec 2026)
+
+The real-world benchmark only holds variants someone already caught. `tests/evasion.py` takes one inert loader
+and rewrites only its execute step.
+
+| Batch | Rules tuned on it? | Blocked |
+|---|---|---|
+| 23 known spellings | yes | 10/23 before, 23/23 now |
+| 12 written after the rules | fixed after measuring | 7/12 first, 12/12 now |
+| 8 written last ("fresh") | never | **5/8** |
+
+The fresh batch is the honest figure for spellings the rules have not seen. It misses optional-call `eval?.()`,
+`process.dlopen` of a written addon, and data passed through `.then()` callbacks. Two general rules did this:
+- a function built from a string that is handed `require` counts as code execution however `Function` is reached;
+- NET-TO-EXEC follows a network response into a shell call, or into a file write that is then `require()`d.
+
+On the full benchmarks they changed nothing: malware test 81.4% detected (58.6% blocked), legitimate wrongly
+blocked 0.24% random / 0.7% hand-picked. Real samples already used spellings the older rules caught. A unit test
+keeps the first two batches blocked.
