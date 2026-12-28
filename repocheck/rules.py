@@ -188,6 +188,7 @@ JS_TRAITS = {
         r"(?<![\w$.])eval\s*\(\s*(?![\"'`)\s])|(?<![\w$.])eval\s*\(\s*`[^`]*\$\{|[(,]\s*eval\s*\)|[=:]\s*(?:globalThis\.|window\.|global\.)?eval\s*[;,)}\n]|"
         r"(?:global|globalThis|window|self|this)\s*\[\s*[\"']eval[\"']\s*\]\s*\(|"
         r"(?<![\w$.:])Function\s*\(\s*(?:[\"'][^\"'\n]*[\"']\s*,\s*)*(?![\"'`)\s])|constructor\W{0,4}constructor\s*\(|"
+        r"\bFunction\s*\.\s*constructor\b|\bnew\s*\(\s*\w+\s*\.\s*constructor\s*\)\s*\(|"
         r"\[\s*[\"']constructor[\"']\s*\]\s*\(|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(\s*(?![\"'`)\s])|"
         r"new\s+(?:vm\s*\.\s*)?Script\s*\(\s*(?![\"'`)\s])|(?:\bmodule|\bModule(?:\.prototype)?|\bmod|\bm)\s*\.\s*_compile\s*\(|"
         r"(?:require|import)\s*\(\s*[\"'`]data:|new\s+Worker\s*\([^)]*eval\s*:\s*true"),

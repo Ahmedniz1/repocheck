@@ -91,7 +91,7 @@ def _kind(path: str, f, inv: Inventory) -> str | None:
         return "shell"
     if ext in data.OTHER_CODE_EXT:
         return "code"
-    if name.startswith(".env") or ext in CONFIG_EXT or name in ("Makefile", "Dockerfile", "Procfile", "Gemfile"):
+    if name.startswith(".env") or re.search(r"(^|[._-])env([._-]|$)", name) or ext in CONFIG_EXT or name in ("Makefile", "Dockerfile", "Procfile", "Gemfile"):
         return "config"
     if path in inv.contexts:
         sample = (f.data or b"")[:4096]
