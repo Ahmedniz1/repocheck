@@ -8,6 +8,11 @@ infected version found is the sample, and the whole repo is scanned as it was at
 Runs ONLY inside disposable GitHub-hosted VMs, split into shards. Nothing is checked out or run.
 The report holds verdicts, rule ids, file paths and hashes, never repo code.
 
+The published markers do not cover every variant (seen in a 120-repo trial: repocheck blocked 40 of 57 repos
+without a marker). So a second, weaker kind of evidence is reported apart as "probable": a version of the listed
+file with a line of 1,000+ characters, which a hand-written config or server file does not have. It says nothing
+about how the code looks, so misses on unknown variants show up here.
+
 Many repos carry the same payload, so the report also counts distinct payloads. Repos that were in the
 sample used while writing the rules (repo_eval.py, seed 1) are reported apart from the unseen ones.
 
@@ -46,6 +51,7 @@ README_URL = "https://raw.githubusercontent.com/OpenSourceMalware/PolinRider/mai
 TUNED_PER_GROUP, TUNED_SEED = 50, 1   # the repo_eval.py sample that was looked at while writing rules
 MAX_VERSIONS = 40                     # versions of the listed file to check per repo
 MAX_COMMITS = 500                     # history depth per branch
+LONG_LINE = 1000                      # "probable" evidence; fixed before the full run, not tuned on it
 REPO_TIMEOUT = 240                    # seconds per repo
 REAL_FONT = (b"wOF2", b"wOFF", b"OTTO", b"\x00\x01\x00\x00", b"true")
 SCAN_OPTS = SimpleNamespace(features=False)
@@ -85,11 +91,12 @@ def payload_ids(data: bytes) -> tuple[str, str]:
     return tuple(hashlib.sha256(s.encode()).hexdigest()[:16] for s in (line, shape))
 
 
-def find_version(gitdir: str, hit: str, group: str, markers: list[bytes]) -> tuple[str | None, bytes, int]:
-    """(commit, file content, versions checked) of the newest infected version of `hit` on any branch."""
+def find_version(gitdir: str, hit: str, group: str, markers: list[bytes]) -> tuple[str | None, bytes, int, str]:
+    """(commit, file content, versions checked, evidence) of the newest infected version of `hit` on any branch.
+    evidence: "confirmed" (marker or fake font), else "probable" (very long line), else ""."""
     log = _git(["log", "--all", "--date-order", "--format=%x01%H", "--raw", "--no-abbrev", "--no-renames", "-m", "-z",
                 "--", hit], cwd=gitdir)
-    seen, commit = set(), None
+    seen, commit, probable = set(), None, None
     for part in log.replace(b"\n", b"\0").split(b"\0"):
         if b"\x01" in part:
             commit = part.split(b"\x01")[-1][:64].decode().strip()
@@ -101,10 +108,12 @@ def find_version(gitdir: str, hit: str, group: str, markers: list[bytes]) -> tup
             seen.add(blob)
             data = _git(["cat-file", "blob", blob], cwd=gitdir)
             if infected(data, group, markers):
-                return commit, data, len(seen)
+                return commit, data, len(seen), "confirmed"
+            if probable is None and group != "fake_font" and max(map(len, data.splitlines()), default=0) >= LONG_LINE:
+                probable = (commit, data)
             if len(seen) >= MAX_VERSIONS:
                 break
-    return None, b"", len(seen)
+    return (*probable, len(seen), "probable") if probable else (None, b"", len(seen), "")
 
 
 def _status_of(error: str) -> str:
@@ -136,16 +145,16 @@ def check_repo(item: dict, markers: list[str]) -> dict:
             head = _git(["rev-parse", "HEAD"], cwd=tmp).decode().strip()
         except RuntimeError:
             return {**base, "status": "empty_repo"}
-        commit, data, checked = find_version(tmp, item["hit"], item["group"], [m.encode() for m in markers])
+        commit, data, checked, evidence = find_version(tmp, item["hit"], item["group"], [m.encode() for m in markers])
         row = {"versions": checked}
         if commit:
             exact, shape = payload_ids(data)
-            row |= {"status": "confirmed", "at_head": commit == head or _same_file(tmp, commit, head, item["hit"]),
+            row |= {"status": evidence, "longest": max(map(len, data.splitlines()), default=0), "at_head": commit == head or _same_file(tmp, commit, head, item["hit"]),
                     "commit": commit, "payload": exact, "shape": shape}
         else:
-            row |= {"status": "no_marker" if checked else "file_never_seen"}
+            row |= {"status": "no_trace" if checked else "file_never_seen"}
         # Scan the infected commit. If none was found, scan HEAD: a block there hints at a marker we do not know.
-        label = "malicious" if commit else "unconfirmed"
+        label = {"confirmed": "malicious", "probable": "probable"}.get(evidence, "unconfirmed")
         _git(["init", "--bare", "--quiet", one])
         _git(["fetch", "--quiet", "--depth", "1", item["url"], commit or head], cwd=one)
         try:
@@ -209,7 +218,7 @@ def _cells(rows: list[dict]) -> str:
 
 
 def summarise(rows: list[dict]) -> list[str]:
-    listed = [r for r in rows if r["label"] in ("malicious", "unconfirmed")]
+    listed = [r for r in rows if r["label"] in ("malicious", "probable", "unconfirmed")]
     mal = [r for r in rows if r["label"] == "malicious"]
     out = ["## Where the samples came from", "",
            f"{len(listed)} listed repos; {len(mal)} had an infected version that could be confirmed "
@@ -223,7 +232,9 @@ def summarise(rows: list[dict]) -> list[str]:
                                                for g in groups) + " |")
     out += ["", "## Detection", "", "| Repos | n | Detected (block or review) | Blocked |", "|---|---|---|---|",
             f"| **Not seen while writing rules** | {_cells([r for r in mal if not r['tuned']])} |",
-            f"| Seen while writing rules | {_cells([r for r in mal if r['tuned']])} |"]
+            f"| Seen while writing rules | {_cells([r for r in mal if r['tuned']])} |",
+            f"| Probable (no known marker), unseen | "
+            f"{_cells([r for r in listed if r['label'] == 'probable' and not r['tuned']])} |"]
     # Distinct payloads: a payload counts as caught only if every repo carrying it was caught.
     for key, title in (("payload", "Distinct payloads (exact)"), ("shape", "Distinct payload shapes")):
         by = defaultdict(list)
@@ -236,9 +247,9 @@ def summarise(rows: list[dict]) -> list[str]:
         if by:
             out.append(f"| (largest group: {max(map(len, by.values()))} repos) | | | |")
     flagged = sum(bool(r.get("hit_flagged")) for r in mal)
-    other = [r for r in listed if r.get("status") == "no_marker"]
+    other = [r for r in listed if r.get("status") == "no_trace"]
     out += ["", f"Infected file itself flagged: {pct(flagged, len(mal))}.", "",
-            f"No marker found in history: {len(other)} repos, not counted above. repocheck blocks "
+            f"No trace found in history: {len(other)} repos, not counted above. repocheck blocks "
             f"{sum(r['verdict'] == 'block' for r in other)} of them at HEAD.", ""]
     return out
 

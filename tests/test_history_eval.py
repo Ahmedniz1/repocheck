@@ -42,26 +42,33 @@ class HistoryEval(unittest.TestCase):
 
     def test_cleaned_file_is_found_in_history(self):
         p = "a b/x.config.js"
-        (commit, data, n), d = self.find([("main", {p: b"ok\n"}), ("main", {p: BAD}), ("main", {p: b"ok 2\n"})])
-        self.assertEqual((data, n), (BAD, 2))
+        (commit, data, n, ev), d = self.find([("main", {p: b"ok\n"}), ("main", {p: BAD}), ("main", {p: b"ok 2\n"})])
+        self.assertEqual((data, n, ev), (BAD, 2, "confirmed"))
         self.assertFalse(H._same_file(d, commit, "main", p))
 
     def test_deleted_file_and_other_branch(self):
         p = "a b/x.config.js"
-        (commit, _, _), _ = self.find([("main", {p: BAD}), ("main", {p: None})])
+        (commit, _, _, _), _ = self.find([("main", {p: BAD}), ("main", {p: None})])
         self.assertTrue(commit)
-        (commit, _, _), _ = self.find([("main", {p: b"ok\n"}), ("dev", {p: BAD}), ("main", {"z": b"1"})])
+        (commit, _, _, _), _ = self.find([("main", {p: b"ok\n"}), ("dev", {p: BAD}), ("main", {"z": b"1"})])
         self.assertTrue(commit)
 
     def test_never_infected(self):
-        (commit, _, n), _ = self.find([("main", {"a b/x.config.js": b"ok\n"})])
+        (commit, _, n, _), _ = self.find([("main", {"a b/x.config.js": b"ok\n"})])
         self.assertEqual((commit, n), (None, 1))
-        (commit, _, n), _ = self.find([("main", {"other": b"ok\n"})])
+        (commit, _, n, _), _ = self.find([("main", {"other": b"ok\n"})])
         self.assertEqual((commit, n), (None, 0))
+
+    def test_long_line_is_only_probable_and_a_marker_wins(self):
+        p, long = "a b/x.config.js", b"a=1;" * 300 + b"\n"
+        (commit, data, _, ev), _ = self.find([("main", {p: b"ok\n"}), ("main", {p: long}), ("main", {p: b"ok 2\n"})])
+        self.assertEqual((data, ev), (long, "probable"))
+        (_, data, _, ev), _ = self.find([("main", {p: BAD}), ("main", {p: long})])
+        self.assertEqual((data, ev), (BAD, "confirmed"))
 
     def test_still_infected_at_head(self):
         p = "a b/x.config.js"
-        (commit, _, _), d = self.find([("main", {p: BAD}), ("main", {"z": b"1"})])
+        (commit, _, _, _), d = self.find([("main", {p: BAD}), ("main", {"z": b"1"})])
         self.assertTrue(H._same_file(d, commit, "main", p))
 
     def test_fonts(self):
