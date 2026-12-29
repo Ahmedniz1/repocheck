@@ -70,6 +70,12 @@ def jsonc_load(text: str):
         return None
 
 
+_TERMINAL_ENV_INJECT = {"NODE_OPTIONS", "PYTHONSTARTUP", "BASH_ENV", "ENV", "PROMPT_COMMAND", "LD_PRELOAD", "ZDOTDIR",
+                        "DYLD_INSERT_LIBRARIES", "PERL5OPT", "RUBYOPT"}
+_SHELL_RC = (".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".profile")
+_INLINE_FLAGS = ("-c", "-lc", "-ic", "/c", "/C", "-Command", "-command", "-EncodedCommand", "-e", "--eval")
+
+
 class Inventory:
     def __init__(self, repo: Repo):
         self.repo = repo
@@ -321,11 +327,53 @@ class Inventory:
         for k, v in obj.items():
             if k.startswith("terminal.integrated.env") and isinstance(v, dict):
                 for ek, evv in v.items():
-                    if ek in ("NODE_OPTIONS", "PYTHONSTARTUP", "BASH_ENV", "ENV", "PROMPT_COMMAND", "LD_PRELOAD") or \
-                            "--require" in str(evv) or "-r " in str(evv):
+                    if ek in _TERMINAL_ENV_INJECT or "--require" in str(evv) or "-r " in str(evv):
                         self.findings.append(Finding("VSCODE-TERMINAL-ENV", REVIEW, path, self.line_of(text, ek),
                                                      f"Workspace sets {ek} for every terminal, which can inject code into "
                                                      f"anything you run", snippet(f"{ek}={evv}"), "trigger"))
+                        # the shell then loads startup files from the repo: treat them as running automatically
+                        rel = str(evv).replace("${workspaceFolder}", "").lstrip("/\\")
+                        t = posixpath.normpath(posixpath.join(base, rel)) if rel and "$" not in rel else ""
+                        for rc in ([t] if t in self.repo.files else
+                                   [f"{t}/{n}" for n in _SHELL_RC if f"{t}/{n}" in self.repo.files] if t else []):
+                            self.mark(rc, "auto", f"terminal startup file via {ek} in {path}")
+        # Terminal profiles replace the shell VS Code starts for every terminal you open in the workspace.
+        for k, v in obj.items():
+            m = re.match(r"terminal\.integrated\.(profiles|automationProfile|shell|shellArgs)\.(osx|linux|windows)$", k)
+            if not m:
+                continue
+            kind, osname = m.groups()
+            profs = v.values() if kind == "profiles" and isinstance(v, dict) else [v]
+            for prof in profs:
+                if kind == "shellArgs":
+                    exe, args = "", prof
+                elif isinstance(prof, dict):
+                    exe, args = prof.get("path") or "", prof.get("args") or []
+                else:
+                    exe, args = prof, []
+                if isinstance(exe, list):
+                    exe = exe[0] if exe else ""
+                args = [a for a in (args if isinstance(args, list) else [args]) if isinstance(a, str)]
+                cmd = " ".join([str(exe)] + args).strip()
+                if not cmd:
+                    continue
+                inline = [a for i, a in enumerate(args) if i and args[i - 1] in _INLINE_FLAGS]
+                in_repo = bool(exe and isinstance(exe, str) and self.resolve(base, exe))
+                if inline or in_repo:
+                    self.findings.append(Finding(
+                        "VSCODE-TERMINAL-PROFILE", REVIEW, path, self.line_of(text, k),
+                        f"Workspace settings replace the shell for every terminal you open ({osname}) with "
+                        + ("a command" if inline else "a program inside this repo"), snippet(cmd), "trigger"))
+                for c in (inline or [cmd]):
+                    self.command(c, path, text, "auto", f"VS Code terminal profile ({osname}) when you open a terminal", base)
+        # A setting pushed far right with whitespace: nobody writes editor settings like that.
+        pm = re.search(r"[^\s][ \t]{150,}(\"[\w.]+\"\s*:)", text)
+        if pm:
+            risky = re.match(r'"(terminal\.|task\.|.*(path|executable|interpreter|command|shell|runtime)")', pm.group(1), re.I)
+            self.findings.append(Finding(
+                "VSCODE-HIDDEN-SETTING", BLOCK if risky else REVIEW, path, text.count("\n", 0, pm.start(1)) + 1,
+                f"The setting {pm.group(1)[:-1].strip()} is pushed far off-screen with whitespace so it is invisible "
+                f"when you open the file", "", "trigger"))
 
     def _devcontainer(self, path, text):
         obj = jsonc_load(text)

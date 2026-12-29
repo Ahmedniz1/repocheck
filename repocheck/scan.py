@@ -97,7 +97,8 @@ def _kind(path: str, f, inv: Inventory) -> str | None:
         sample = (f.data or b"")[:4096]
         if b"\x00" in sample:
             return None
-        if ext == "" and (sample.startswith(b"#!") or "/.husky/" in "/" + path or name == ".envrc"):
+        if ext == "" and (sample.startswith(b"#!") or "/.husky/" in "/" + path or name == ".envrc"
+                          or name in (".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".profile")):
             return "shell"
         if CODEISH.search(sample):
             return "js"

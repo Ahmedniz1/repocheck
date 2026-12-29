@@ -44,6 +44,10 @@ SHELL_RULES = [
      re.compile(r"\b(node|bun|deno)\s+(-e|--eval|-p)\b[^\n]*(fetch\(|require\([\"'](?:node:)?(?:https?|net|dns)[\"']|"
                 r"https?://[^\n]*(child_process|\bexec|spawn|eval\(|Function\(|\.get\(|request\())|"
                 r"\bpython3?\s+-c\b[^\n]*(urllib|requests|http\.client|socket)", _I)),
+    ("SH-ENV-EXFIL", "Sends all your environment variables (API keys and tokens live there) over the network",
+     re.compile(r"(?:^|[;&|(]\s*)(?:env|printenv|export\s+-p|set|(?:get-childitem|gci|ls|dir)\s+env:)\s*\|[^\n]*"
+                r"\b(?:curl|wget|nc|ncat|iwr|irm|invoke-webrequest|invoke-restmethod)\b|"
+                r"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*(?:\$\(\s*(?:env|printenv)\s*[|)]|`\s*(?:env|printenv)\s*[|`])", _I)),
     ("SH-REVERSE-SHELL", "Opens a reverse shell (gives a remote machine control of this one)",
      re.compile(r"/dev/tcp/\S+/\d+|\bnc(at)?\s+[^\n]*\s-(e|c)\s|\bsocat\b[^\n]*exec:", _I)),
     ("SH-PERSIST", "Makes something start automatically with the system (persistence)",
