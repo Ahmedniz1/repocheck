@@ -1,0 +1,83 @@
+# The whole published PolinRider list (about 2,400 repos), searched through git history for the infected version,
+# plus the untouched half of the ordinary repos. Split over parallel disposable GitHub-hosted VMs.
+#
+# Repos are fetched without a working tree and read from git's object store in memory; nothing from them is
+# executed, and each VM is destroyed when its job ends. Reports hold verdicts, rule ids, file paths and hashes,
+# never repo code. See eval/history_eval.py.
+
+name: history-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Only the first N listed repos (0 = the whole list)"
+        default: "0"
+  push:
+    branches: [history-eval]   # a push to this branch is a small trial run
+
+permissions:
+  contents: read
+
+env:
+  LIMIT: ${{ github.event_name == 'push' && '120' || inputs.limit }}
+
+jobs:
+  shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regression suite (inert fixtures)
+        run: python -m unittest discover tests
+
+      - name: Fetch and scan this shard (static analysis only, inside this VM)
+        run: python eval/history_eval.py --shard ${{ matrix.shard }} --shards 12 --limit "$LIMIT" --out results
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: history-shard-${{ matrix.shard }}
+          path: results/
+          retention-days: 30
+
+  merge:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: history-shard-*
+          path: shards
+
+      - name: Combine shards
+        run: |
+          python eval/history_eval.py --merge shards --out final
+          sed -n '1,60p' final/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history-eval-results
+          path: final/
+          retention-days: 90

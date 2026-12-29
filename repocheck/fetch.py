@@ -126,39 +126,43 @@ def load_git(url: str, branch: str | None = None) -> Repo:
         if branch:
             args += ["--branch", branch]
         _git(args + [url, tmp])
-        listing = _git(["ls-tree", "-r", "-l", "-z", "HEAD"], cwd=tmp)
-        name = url.rstrip("/").split("/")[-1].removesuffix(".git")
-        repo = Repo(name=name, files={})
-        wanted: list[tuple[str, str, int]] = []
-        for entry in listing.split(b"\0"):
-            if not entry:
-                continue
-            meta, path_b = entry.split(b"\t", 1)
-            mode, otype, sha, size_s = meta.decode().split(maxsplit=3)
-            path = path_b.decode("utf-8", "replace")
-            top = path.split("/")
-            if any(part in BULKY_DIRS for part in top[:-1]):
-                idx = next(i for i, p in enumerate(top) if p in BULKY_DIRS)
-                repo.bulky_dirs.add("/".join(top[: idx + 1]))
-                continue
-            if otype == "commit":  # submodule
-                repo.submodules.append(path)
-                continue
-            size = int(size_s) if size_s.strip() != "-" else 0
-            if mode == "120000":
-                wanted.append((path, sha, -1))
-                continue
-            wanted.append((path, sha, size))
-        to_read = [(p, s, z) for p, s, z in wanted if z == -1 or z <= read_limit(p)]
-        contents = _cat_batch(tmp, [s for _, s, _ in to_read])
-        for path, sha, size in wanted:
-            if size == -1:
-                repo.symlinks.append((path, contents.get(sha, b"").decode("utf-8", "replace")))
-                continue
-            repo.files[path] = RepoFile(path, contents.get(sha) if size <= read_limit(path) else None, size)
-        return repo
+        return read_tree(tmp, "HEAD", url.rstrip("/").split("/")[-1].removesuffix(".git"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def read_tree(gitdir: str, rev: str, name: str) -> Repo:
+    """Read every file of one commit from git's object store into memory (no working tree is written)."""
+    listing = _git(["ls-tree", "-r", "-l", "-z", rev], cwd=gitdir)
+    repo = Repo(name=name, files={})
+    wanted: list[tuple[str, str, int]] = []
+    for entry in listing.split(b"\0"):
+        if not entry:
+            continue
+        meta, path_b = entry.split(b"\t", 1)
+        mode, otype, sha, size_s = meta.decode().split(maxsplit=3)
+        path = path_b.decode("utf-8", "replace")
+        top = path.split("/")
+        if any(part in BULKY_DIRS for part in top[:-1]):
+            idx = next(i for i, p in enumerate(top) if p in BULKY_DIRS)
+            repo.bulky_dirs.add("/".join(top[: idx + 1]))
+            continue
+        if otype == "commit":  # submodule
+            repo.submodules.append(path)
+            continue
+        size = int(size_s) if size_s.strip() != "-" else 0
+        if mode == "120000":
+            wanted.append((path, sha, -1))
+            continue
+        wanted.append((path, sha, size))
+    to_read = [(p, s, z) for p, s, z in wanted if z == -1 or z <= read_limit(p)]
+    contents = _cat_batch(gitdir, [s for _, s, _ in to_read])
+    for path, sha, size in wanted:
+        if size == -1:
+            repo.symlinks.append((path, contents.get(sha, b"").decode("utf-8", "replace")))
+            continue
+        repo.files[path] = RepoFile(path, contents.get(sha) if size <= read_limit(path) else None, size)
+    return repo
 
 
 def _cat_batch(cwd: str, shas: list[str]) -> dict[str, bytes]:
