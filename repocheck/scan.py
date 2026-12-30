@@ -62,9 +62,12 @@ def _packed_line(text: str):
 
 
 _STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
+# A statement of code even when the quotes around it confuse _STRING; CSS, SVG and JSON have nothing like it.
+_STATEMENT = re.compile(r"[;{}](?:(?:var|let|const|return|function|typeof)\b|(?:if|for|while)\(|[A-Za-z_$][\w$.\[\]]{0,80}(?:=(?!=)|\())")
 _OPAQUE = re.compile(r"[A-Za-z0-9+/=_$%-]{1000,}")
 STUFFED_LINE_MIN = 2000    # characters in the line
 STUFFED_CODE_MIN = 1000    # characters of it that are code, not string contents
+STUFFED_BUNDLE = 100_000   # outside config files, a line this long is more likely a bundled library
 STUFFED_STATEMENTS = 20    # statements on it: long data (one object, a list, an SVG path) has almost none
 
 
@@ -79,7 +82,8 @@ def _stuffed_line(text: str) -> tuple[int, str, bool, bool] | None:
     if len(line) < STUFFED_LINE_MIN or line.startswith(("//", "/*", "*")):
         return None
     code = _STRING.sub("''", line)
-    if len(code) < STUFFED_CODE_MIN or code.count(";") < STUFFED_STATEMENTS:
+    if (len(code) < STUFFED_CODE_MIN or code.count(";") < STUFFED_STATEMENTS) \
+            and len(_STATEMENT.findall(line)) < STUFFED_STATEMENTS:
         return None
     short = [x for x in map(str.strip, lines) if x and len(x) < 500 and not x.startswith(("//", "/*", "*"))]
     n_long = sum(len(x) >= 500 for x in lines)  # usually one; two or three when a file was infected again
@@ -275,11 +279,11 @@ def scan(repo: Repo, online: bool = False, target: str = "", use_model: bool = T
         if stuffed:
             line_no, line, by_hand, blob = stuffed
             is_config = bool(data.FRAMEWORK_CONFIG_RE.search(path))
-            # Config files are short and written by hand. In other source files a bundle is possible, so a block
-            # also needs normal code around the line and an encoded blob inside it.
-            if is_config or by_hand:
+            # Config files are short and written by hand. Other source files may be bundles, so there the line must
+            # also hold an encoded blob and have normal code around it; a very big one is a review, not a block.
+            if is_config or (by_hand and blob):
                 content.append(Finding(
-                    "STUFFED-LINE", BLOCK if by_hand and (is_config or blob) else REVIEW, path, line_no,
+                    "STUFFED-LINE", BLOCK if by_hand and (is_config or len(line) <= STUFFED_BUNDLE) else REVIEW, path, line_no,
                     f"A whole program ({len(line) // 1024 or 1} KB) sits on one line of "
                     + ("a config file" if is_config else "an otherwise normal source file")
                     + "; injected code is added like this so that it is easy to overlook", line[:120], "combo"))

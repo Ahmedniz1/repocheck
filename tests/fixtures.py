@@ -42,6 +42,11 @@ MALICIOUS = [
     ("M81 one-line program with a blob in a server file", "block", {
         "package.json": EXPRESS_PKG, "server/index.js": APP_JS + ONE_LINE_BLOB + "\n",
     }),
+    ("M83 one-line program whose quotes do not pair up", "block", {
+        "package.json": NEXT_PKG,
+        "eslint.config.mjs": "const a = 1;\nconst b = 2;\nexport default [a, b];\n" + "x=/'/;" + "".join(
+            f"var a{i}=b{i}(c{i},'k');" for i in range(120)) + "\n",
+    }),
     ("M82 config infected twice", "block", {
         "package.json": NEXT_PKG,
         "tailwind.config.js": "module.exports = {\n  content: [],\n  plugins: [],\n};\n" + ONE_LINE + "\n" + ONE_LINE + "\n",
@@ -470,6 +475,12 @@ BENIGN = [
     ("B81 config with an inline SVG and CSS string", "safe", {
         "package.json": NEXT_PKG,
         "next.config.js": "const css = '" + "a{color:red;margin:0;}" * 300 + "';\nconst x = 1;\nconst y = 2;\nmodule.exports = { css };\n",
+    }),
+    ("B83 transpiled file with one long line and no blob", "safe", {
+        "package.json": EXPRESS_PKG, "server/index.js": APP_JS + ONE_LINE + "\n",
+    }),
+    ("B84 huge bundled library with embedded data", "review", {
+        "package.json": EXPRESS_PKG, "server/index.js": APP_JS + "var z='" + "QUJD" * 25_001 + "';" + ONE_LINE + "\n",
     }),
     ("B82 minified library used by the server", "safe", {
         "package.json": EXPRESS_PKG, "server/index.js": APP_JS + "require('./lib.js');\n",
