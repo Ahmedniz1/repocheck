@@ -61,6 +61,32 @@ def _packed_line(text: str):
     return None
 
 
+_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
+_OPAQUE = re.compile(r"[A-Za-z0-9+/=_$%-]{1000,}")
+STUFFED_LINE_MIN = 2000    # characters in the line
+STUFFED_CODE_MIN = 1000    # characters of it that are code, not string contents
+STUFFED_STATEMENTS = 20    # statements on it: long data (one object, a list, an SVG path) has almost none
+
+
+def _stuffed_line(text: str) -> tuple[int, str, bool, bool] | None:
+    """One line that holds a whole program, in a JavaScript file.
+    Returns (line number, line, the rest of the file is hand-written, it holds an encoded blob), else None."""
+    if len(text) < STUFFED_LINE_MIN:
+        return None
+    lines = text.splitlines()
+    i = max(range(len(lines)), key=lambda k: len(lines[k]))
+    line = lines[i].strip()
+    if len(line) < STUFFED_LINE_MIN or line.startswith(("//", "/*", "*")):
+        return None
+    code = _STRING.sub("''", line)
+    if len(code) < STUFFED_CODE_MIN or code.count(";") < STUFFED_STATEMENTS:
+        return None
+    short = [x for x in map(str.strip, lines) if x and len(x) < 500 and not x.startswith(("//", "/*", "*"))]
+    n_long = sum(len(x) >= 500 for x in lines)  # usually one; two or three when a file was infected again
+    by_hand = len(short) >= 3 and n_long <= 3
+    return i + 1, line, by_hand, bool(_OPAQUE.search(line))
+
+
 _ABOUT_BIDI = re.compile(r"trojan.?source|bidirectional|\bbidi\b", re.I)
 # Capability combos that need code to act; in an untriggered data file (e.g. a security product's rule list) they are content.
 DATA_INERT = {"STEALER", "CRED-NET", "KEY-HUNT", "ENV-EXFIL", "EXFIL-HOST+DATA", "RECON-EXFIL", "RECON-NET", "EXFIL-HOST",
@@ -245,6 +271,18 @@ def scan(repo: Repo, online: bool = False, target: str = "", use_model: bool = T
                 "PACKED-PAYLOAD", REVIEW, path, packed[0],
                 f"A file that runs when you install or use this package holds a {len(text) // 1024} KB line made of "
                 f"{packed[1]} and writes or executes something; packed payloads look like this", "", "combo"))
+        stuffed = kind == "js" and ctx in ("auto", "run") and not in_build and _stuffed_line(text)
+        if stuffed:
+            line_no, line, by_hand, blob = stuffed
+            is_config = bool(data.FRAMEWORK_CONFIG_RE.search(path))
+            # Config files are short and written by hand. In other source files a bundle is possible, so a block
+            # also needs normal code around the line and an encoded blob inside it.
+            if is_config or by_hand:
+                content.append(Finding(
+                    "STUFFED-LINE", BLOCK if by_hand and (is_config or blob) else REVIEW, path, line_no,
+                    f"A whole program ({len(line) // 1024 or 1} KB) sits on one line of "
+                    + ("a config file" if is_config else "an otherwise normal source file")
+                    + "; injected code is added like this so that it is easy to overlook", line[:120], "combo"))
         if kind == "js" and (ctx == "auto" or (ctx == "run" and small_pkg)) and not in_build \
                 and _CHILD.search(text) and not any(c.severity == BLOCK for c in content):
             ip = data.public_ips(text, data.IP_LITERAL_RE)

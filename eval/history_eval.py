@@ -36,6 +36,7 @@ import io
 import json
 import multiprocessing
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -208,7 +209,7 @@ def check_repo(item: dict, markers: list[str]) -> dict:
                 scanned["despaced"] = {k: again.get(k) for k in ("verdict", "rules", "hit_flagged", "signals", "hit_ctx")}
                 scanned["profile"] = profile(data)
         except Exception as e:  # a crash or timeout on an infected repo counts as not detected
-            scanned = {"label": label, "verdict": "error", "error": f"scan: {type(e).__name__} {str(e)[:120]}"}
+            scanned = {"label": label, "verdict": "error", "error": f"scan: {type(e).__name__} {_where(e)}"}
         out = {**base, **scanned, **row}
         if commit:
             out["half"] = half_of(out["shape"])
@@ -232,6 +233,18 @@ def _same_file(gitdir: str, a: str, b: str, path: str) -> bool:
         return False
 
 
+def _where(e: Exception) -> str:
+    """Which of our functions was running, and on how big a file (no names, no content)."""
+    tb, out = e.__traceback__, ""
+    while tb:
+        fr = tb.tb_frame
+        if os.sep + "repocheck" + os.sep in fr.f_code.co_filename and not fr.f_code.co_filename.endswith("_eval.py"):
+            text = fr.f_locals.get("text")
+            out = f"{fr.f_code.co_name}:{tb.tb_lineno}" + (f" on {len(text)} chars" if isinstance(text, str) else "")
+        tb = tb.tb_next
+    return out or str(e)[:100]
+
+
 def check_clean(name: str, which: str, markers: list[str]) -> dict:
     """An ordinary repo. If it carries a published marker, or a fake font next to a folder-open task, it is not
     ordinary after all: it is reported apart instead of as a false alarm."""
@@ -244,7 +257,9 @@ def check_clean(name: str, which: str, markers: list[str]) -> dict:
         fonts = sorted(p for p in flagged if p.lower().endswith((".woff2", ".woff", ".ttf", ".otf"))
                        and infected(repo.files[p].data or b"", "fake_font", []))
         if hits or (fonts and ".vscode/tasks.json" in repo.files):
-            row |= {"label": "infected_unlisted", "marker_files": hits[:5], "fake_fonts": fonts[:5]}
+            row |= {"label": "infected_unlisted", "marker_files": hits[:5], "fake_fonts": fonts[:5],
+                    "task_runs_font": any(posixpath.basename(p).encode() in (repo.files[".vscode/tasks.json"].data or b"")
+                                          for p in fonts) if ".vscode/tasks.json" in repo.files else False}
     row["config_lines"] = [{"path": p, **profile(f.data)} for p, f in sorted(repo.files.items())
                            if f.data and FRAMEWORK_CONFIG_RE.search(p)
                            and max(map(len, f.data.splitlines()), default=0) >= 500][:5]
