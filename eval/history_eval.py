@@ -13,6 +13,12 @@ without a marker). So a second, weaker kind of evidence is reported apart as "pr
 file with a line of 1,000+ characters, which a hand-written config or server file does not have. It says nothing
 about how the code looks, so misses on unknown variants show up here.
 
+Every infected repo is scanned twice: as found, and "despaced" (long runs of spaces inside a line reduced to one
+space, in memory), because hiding code behind spaces is a trick an attacker can drop at no cost.
+
+Rule changes are tuned on one half of the payload shapes (dev) only. For the other half (test) the report keeps
+totals, never names or details. A shape is never on both sides.
+
 Many repos carry the same payload, so the report also counts distinct payloads. Repos that were in the
 sample used while writing the rules (repo_eval.py, seed 1) are reported apart from the unseen ones.
 
@@ -42,9 +48,10 @@ from types import SimpleNamespace
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
-from repocheck.fetch import _git, load_git, read_tree  # noqa: E402
+from repocheck.data import FRAMEWORK_CONFIG_RE  # noqa: E402
+from repocheck.fetch import Repo, RepoFile, _git, load_git, read_tree  # noqa: E402
 from repo_eval import UA, scan_row, select  # noqa: E402
-from repo_sets import CLEAN_HOLDOUT  # noqa: E402
+from repo_sets import CLEAN_HOLDOUT, CLEAN_TUNE  # noqa: E402
 from run_eval import pct, write_report  # noqa: E402
 
 README_URL = "https://raw.githubusercontent.com/OpenSourceMalware/PolinRider/main/README.md"
@@ -52,7 +59,7 @@ TUNED_PER_GROUP, TUNED_SEED = 50, 1   # the repo_eval.py sample that was looked 
 MAX_VERSIONS = 40                     # versions of the listed file to check per repo
 MAX_COMMITS = 500                     # history depth per branch
 LONG_LINE = 1000                      # "probable" evidence; fixed before the full run, not tuned on it
-REPO_TIMEOUT = 240                    # seconds per repo
+REPO_TIMEOUT = 420                    # seconds per repo
 REAL_FONT = (b"wOF2", b"wOFF", b"OTTO", b"\x00\x01\x00\x00", b"true")
 SCAN_OPTS = SimpleNamespace(features=False)
 
@@ -89,6 +96,41 @@ def payload_ids(data: bytes) -> tuple[str, str]:
     shape = re.sub(r"\b\d[\w.]*", "0", shape)
     shape = re.sub(r"[A-Za-z_$][\w$]*", "a", shape)
     return tuple(hashlib.sha256(s.encode()).hexdigest()[:16] for s in (line, shape))
+
+
+SPACES = re.compile(rb"(?<=\S)[ \t]{20,}(?=\S)")
+
+
+def despace(repo: Repo) -> Repo | None:
+    """The same repo with long runs of spaces inside lines reduced to one; None if there are none."""
+    files, changed = {}, False
+    for path, f in repo.files.items():
+        if f.data and b"\0" not in f.data[:4096]:
+            data = SPACES.sub(b" ", f.data)
+            if data != f.data:
+                f, changed = RepoFile(path, data, len(data)), True
+        files[path] = f
+    return Repo(repo.name, files, repo.notes, repo.symlinks, repo.submodules, repo.bulky_dirs) if changed else None
+
+
+def profile(data: bytes) -> dict:
+    """Code-free shape of the longest line: counts and ratios only."""
+    text = data.decode("utf-8", "replace")
+    line = re.split(r"\s{20,}", max(text.splitlines() or [""], key=len))[-1].strip()
+    n = max(len(line), 1)
+    words = re.findall(r"[A-Za-z_$][\w$]*", line)
+    api = ("Function", "constructor", "eval", "require", "charAt", "fromCharCode", "split", "join", "atob", "Buffer",
+           "global", "globalThis", "process", "http", "import", "data:", "svg")
+    return {"line": len(line), "rest": len(text) - len(line), "alnum": round(sum(c.isalnum() for c in line) / n, 2),
+            "space": round(line.count(" ") / n, 3), "semi": line.count(";"), "eq": line.count("="),
+            "longest_string": max(map(len, re.findall(r"'[^']*'|\"[^\"]*\"|`[^`]*`", line)), default=0),
+            "words": len(words), "word_len": round(sum(map(len, words)) / max(len(words), 1), 1),
+            "short_words": round(sum(len(w) <= 3 for w in words) / max(len(words), 1), 2),
+            "api": {a: line.count(a) for a in api if a in line}}
+
+
+def half_of(shape: str) -> str:
+    return "dev" if int(hashlib.sha256(("half:" + shape).encode()).hexdigest(), 16) % 2 else "test"
 
 
 def find_version(gitdir: str, hit: str, group: str, markers: list[bytes]) -> tuple[str | None, bytes, int, str]:
@@ -160,12 +202,27 @@ def check_repo(item: dict, markers: list[str]) -> dict:
         try:
             repo = read_tree(one, "FETCH_HEAD", item["repo"].split("/")[-1])
             scanned = scan_row(label, "repo", item["group"], item["repo"], repo, SCAN_OPTS, item["hit"])
+            if commit:
+                bare = despace(repo)
+                again = scan_row(label, "repo", item["group"], item["repo"], bare, SCAN_OPTS, item["hit"]) if bare else scanned
+                scanned["despaced"] = {k: again.get(k) for k in ("verdict", "rules", "hit_flagged", "signals", "hit_ctx")}
+                scanned["profile"] = profile(data)
         except Exception as e:  # a crash or timeout on an infected repo counts as not detected
             scanned = {"label": label, "verdict": "error", "error": f"scan: {type(e).__name__} {str(e)[:120]}"}
-        return {**base, **scanned, **row}
+        out = {**base, **scanned, **row}
+        if commit:
+            out["half"] = half_of(out["shape"])
+        return out if out.get("half") != "test" else _totals_only(out)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(one, ignore_errors=True)
+
+
+def _totals_only(row: dict) -> dict:
+    """Test half: only what the totals need. No names, rules or paths, so it cannot steer rule changes."""
+    keep = ("label", "eco", "cat", "tuned", "verdict", "status", "at_head", "payload", "shape", "half", "secs", "hit_flagged")
+    return {**{k: row.get(k) for k in keep}, "pkg": "(test half)", "owner": hashlib.sha256(row["owner"].encode()).hexdigest()[:12],
+            "despaced": {"verdict": (row.get("despaced") or {}).get("verdict", "error")}}
 
 
 def _same_file(gitdir: str, a: str, b: str, path: str) -> bool:
@@ -175,8 +232,23 @@ def _same_file(gitdir: str, a: str, b: str, path: str) -> bool:
         return False
 
 
-def check_clean(name: str) -> dict:
-    return scan_row("benign", "repo", "clean", name, load_git(f"https://github.com/{name}"), SCAN_OPTS)
+def check_clean(name: str, which: str, markers: list[str]) -> dict:
+    """An ordinary repo. If it carries a published marker, or a fake font next to a folder-open task, it is not
+    ordinary after all: it is reported apart instead of as a false alarm."""
+    repo = load_git(f"https://github.com/{name}")
+    row = scan_row("benign", "repo", which, name, repo, SCAN_OPTS)
+    if row["verdict"] == "block":
+        marks = [m.encode() for m in markers]
+        flagged = {f["path"] for f in row["findings"] if f["sev"] == "block"}
+        hits = sorted(p for p, f in repo.files.items() if f.data and any(m in f.data for m in marks))
+        fonts = sorted(p for p in flagged if p.lower().endswith((".woff2", ".woff", ".ttf", ".otf"))
+                       and infected(repo.files[p].data or b"", "fake_font", []))
+        if hits or (fonts and ".vscode/tasks.json" in repo.files):
+            row |= {"label": "infected_unlisted", "marker_files": hits[:5], "fake_fonts": fonts[:5]}
+    row["config_lines"] = [{"path": p, **profile(f.data)} for p, f in sorted(repo.files.items())
+                           if f.data and FRAMEWORK_CONFIG_RE.search(p)
+                           and max(map(len, f.data.splitlines()), default=0) >= 500][:5]
+    return row
 
 
 def _job(job: tuple) -> dict:
@@ -190,10 +262,10 @@ def _job(job: tuple) -> dict:
         signal.signal(signal.SIGALRM, on_alarm)
         signal.alarm(REPO_TIMEOUT)
     try:
-        return check_repo(payload, markers) if kind == "mal" else check_clean(payload)
+        return check_repo(payload, markers) if kind == "mal" else check_clean(payload, kind, markers)
     except Exception as e:
-        if kind == "clean":
-            return {"label": "skipped", "eco": "repo", "cat": "clean", "pkg": payload, "verdict": "n/a",
+        if kind != "mal":
+            return {"label": "skipped", "eco": "repo", "cat": kind, "pkg": payload, "verdict": "n/a",
                     "status": "unavailable", "error": str(e)[-160:]}
         return {"label": "unconfirmed", "eco": "repo", "cat": payload["group"], "pkg": payload["repo"],
                 "tuned": payload["tuned"], "verdict": "error", "status": "fetch_error", "error": str(e)[-160:]}
@@ -246,6 +318,25 @@ def summarise(rows: list[dict]) -> list[str]:
         out.append(f"| {title}, unseen repos, all copies caught | {_cells(worst)} |")
         if by:
             out.append(f"| (largest group: {max(map(len, by.values()))} repos) | | | |")
+    out += ["", "## With the hiding spaces removed", "",
+            "| Unseen infected repos (confirmed + probable) | n | Detected | Blocked |", "|---|---|---|---|"]
+    found = [r for r in listed if r["label"] != "unconfirmed" and not r["tuned"]]
+    for half in ("dev", "test"):
+        rs = [r for r in found if r.get("half") == half]
+        out.append(f"| {half} half, as found | {_cells(rs)} |")
+        out.append(f"| {half} half, spaces removed | "
+                   f"{_cells([{'verdict': (r.get('despaced') or {}).get('verdict', 'error')} for r in rs])} |")
+        by = defaultdict(list)
+        for r in rs:
+            by[r["shape"]].append((r.get("despaced") or {}).get("verdict", "error"))
+        out.append(f"| {half} half, spaces removed, distinct shapes with every copy blocked | {len(by)} | | "
+                   f"{pct(sum(all(v == 'block' for v in vs) for vs in by.values()), len(by))} |")
+    out += ["", "## Ordinary repos", "", "| Set | n | Warned (block or review) | Blocked |", "|---|---|---|---|"]
+    for which in ("clean_holdout", "clean_tune"):
+        out.append(f"| {which} | {_cells([r for r in rows if r['label'] == 'benign' and r['cat'] == which])} |")
+    unlisted = sum(r["label"] == "infected_unlisted" for r in rows)
+    out += ["", f"Repos in the ordinary sets that turned out to be infected (not counted as false alarms): {unlisted}"]
+    out.append("")
     flagged = sum(bool(r.get("hit_flagged")) for r in mal)
     other = [r for r in listed if r.get("status") == "no_trace"]
     out += ["", f"Infected file itself flagged: {pct(flagged, len(mal))}.", "",
@@ -274,15 +365,16 @@ def main():
     items, markers = plan()
     if a.limit:
         items = sorted(items, key=lambda i: hashlib.sha256(i["url"].encode()).hexdigest())[:a.limit]
-    clean = CLEAN_HOLDOUT[:a.limit or None]
+    clean = [("clean_holdout", n, markers) for n in CLEAN_HOLDOUT[:a.limit or None]]
+    clean += [("clean_tune", n, markers) for n in CLEAN_TUNE[:a.limit or None]]
     if a.list_only:
         print(f"{len(items)} infected repos ({sum(i['tuned'] for i in items)} seen before), {len(markers)} markers, "
-              f"{len(clean)} clean holdout repos")
+              f"{len(clean)} clean repos")
         return
     # Hard stop: infected repos are only ever read inside a disposable CI runner, never on a PC.
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         sys.exit("refusing to fetch infected repos: this only runs inside a GitHub-hosted Actions VM")
-    jobs = [("mal", i, markers) for i in items[a.shard::a.shards]] + [("clean", n, []) for n in clean[a.shard::a.shards]]
+    jobs = [("mal", i, markers) for i in items[a.shard::a.shards]] + clean[a.shard::a.shards]
     rows, t0 = [], time.time()
     with multiprocessing.Pool(a.workers, maxtasksperchild=50) as pool:
         for row in pool.imap_unordered(_job, jobs):

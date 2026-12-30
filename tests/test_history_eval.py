@@ -98,6 +98,19 @@ class HistoryEval(unittest.TestCase):
             row = H.check_repo(item, ["INERT%MARK"])
         self.assertEqual((row["label"], row["status"], row["verdict"]), ("malicious", "confirmed", "error"))
 
+    def test_despace(self):
+        from repocheck.fetch import Repo, RepoFile
+        repo = Repo("r", {"a.js": RepoFile("a.js", b"  " * 30 + b"x = 1;" + b" " * 300 + b"f()\n", 340)})
+        self.assertEqual(H.despace(repo).files["a.js"].data, b"  " * 30 + b"x = 1; f()\n")  # indentation stays
+        self.assertIsNone(H.despace(Repo("r", {"a.js": RepoFile("a.js", b"x = 1\n", 6)})))
+
+    def test_test_half_keeps_no_details(self):
+        row = {"owner": "someone", "pkg": "someone/x", "hit": "a.js", "rules": ["R"], "paths": ["a.js"], "profile": {},
+               "label": "malicious", "verdict": "safe", "despaced": {"verdict": "safe", "rules": ["R"]}}
+        out = str(H._totals_only(row))
+        for leak in ("someone", "a.js", "'R'"):
+            self.assertNotIn(leak, out)
+
     def test_markers_are_read_from_the_write_up(self):
         text = "- Variant: signature marker `Ab%1c=dEf`, injection marker `glob['_X']='1-ABC'`, seed `123456`\nother `No%tused=1`"
         self.assertEqual(H.markers_from(text), ["Ab%1c=dEf", "glob['_X']"])
